@@ -1,46 +1,60 @@
-# Vercel website en permanente PostFax-service
+# PostFax op Vercel
 
-## Waarom de oorspronkelijke build faalde
+De productiepilot staat op **https://post-fax.vercel.app**, project `post-fax`, team `labanzigers-projects`. `app.js` exporteert de echte Express-applicatie. De oude backendgateway is vervangen; POSTFAX_BACKEND_URL is niet meer nodig.
 
-Vercel zoekt een bekende entrypointbestandsnaam die rechtstreeks `express` importeert en de app exporteert of een listener start. `src/server.js` start de permanente service, maar importeert Express indirect via `src/api.js`. Het nieuwe rootbestand `app.js` is het Vercel-entrypoint en exporteert rechtstreeks een Express-app.
-
-## Vercel-instellingen
+## Instellingen
 
 | Instelling | Waarde |
 |---|---|
-| Root Directory | `./` |
-| Application Preset | Express / Node; `vercel.json` selecteert Express |
-| Install Command | `npm ci` |
-| Build Command | Geen override |
-| Output Directory | Geen override; niet op `public` instellen |
+| Root Directory | ./ |
+| Application Preset | Express / Node; vastgelegd in vercel.json |
+| Install Command | npm ci |
+| Build Command / Output Directory | Geen overrides |
 | Node.js | 24.x |
-| Environment Variable | `POSTFAX_BACKEND_URL=https://backend.example.com` |
+| Functionduur | Maximaal 60 seconden |
+| Transport | https-poll |
 
-Vervang het voorbeeld door de werkelijke HTTPS-origin van je permanente PostFax-server. Gebruik geen pad, logininformatie, localhost, de Vercel-site zelf of een andere deployment van deze gateway. Stel deze variabele in voor de gewenste Vercel-omgevingen en deploy opnieuw.
+Vercel verzorgt website, browser-API, devicesessies, korte exchanges en rendering. PostgreSQL en privé-Storage staan op Supabase. Elke warme functioninstance heeft maximaal één databaseverbinding. Geen broker, intervalworker, diskdatabase, lokale secrets, migraties of startup-recovery bij cold starts.
 
-Alleen `POSTFAX_BACKEND_URL` hoort bij de gateway. Databasecredentials, session/download/worker-secrets en MQTT/TLS-configuratie horen op de permanente backend. De gateway importeert geen renderer, database, broker of simulator en schrijft geen gebruikersdata naar de Vercel-filesystem.
+## Productieconfiguratie
 
-## Permanente backend
+- DATABASE_URL en DATABASE_SCHEMA=postfax: Session pooler met geverifieerde TLS.
+- SUPABASE_URL, SUPABASE_SECRET_KEY en SUPABASE_STORAGE_BUCKET=postfax-private.
+- Afzonderlijke SESSION_SECRET, DOWNLOAD_SECRET en WORKER_SECRET, minimaal 32 tekens.
+- PUBLIC_URL=https://post-fax.vercel.app en TRANSPORT=https-poll.
+- PILOT_MODE=true, REQUIRE_INVITE=true, ENABLE_SIMULATOR=false.
+- ALLOW_ENROLLMENT=false tot de twee echte IDs bekend zijn. Daarna uitsluitend gecontroleerde enrollment met een exacte ENROLLMENT_ALLOWLIST van maximaal twee IDs.
+- ADMIN_USERNAMES=labanziger: alleen deze exacte username krijgt beheerrechten.
+- Fysieke verificatievlaggen blijven false totdat de proeven zijn uitgevoerd. TLS_TEST_EVIDENCE verwijst daarna naar het bewijs.
 
-1. Draai de bestaande `src/server.js`-service op een permanente server met persistente opslag, PostgreSQL en een MQTT TLS-listener. De meegeleverde Docker Compose-route is het startpunt.
-   Voor de gekozen Supabase-database: gebruik de backendconfiguratie in [SUPABASE.md](SUPABASE.md).
-2. Geef de backend een publiek bereikbaar HTTPS-adres; dit wordt `POSTFAX_BACKEND_URL` op Vercel.
-3. Zet **op de backend** `PUBLIC_URL` op de definitieve HTTPS-origin van de Vercel-website. De backend gebruikt dit voor CSRF-origincontrole en ondertekende bitmap/firmwaredownloads.
-4. Zet **op de backend** `MQTT_PUBLIC_URL` expliciet op de werkelijke publieke `mqtts://`-broker-URL. De broker staat niet op Vercel. Zorg dat printers het certificaat daadwerkelijk vertrouwen.
-5. Gebruik de bestaande productiegates en configuratie uit [HARDWARE.md](HARDWARE.md). Zet verificatievlaggen uitsluitend na de bijbehorende fysieke/TLS-tests. De gateway omzeilt deze controles niet.
+Productievariabelen zijn via de CLI ingesteld; geheimen als Secret. De genegeerde .env en data/vercel-production.env bevatten operatorconfiguratie. Commit die nooit.
 
-De gateway stuurt `/api`, `/files`, `/firmware` en `/health` naar dezelfde backend. Cookies, CSRF-token, originele Origin, queryparameters en binaire downloads blijven behouden. `/internal/local-diagnostics` wordt niet doorgestuurd. De backend ziet HTTPS via `X-Forwarded-Proto`; zijn bestaande `trust proxy`-instelling in productiemodus zorgt voor Secure-sessiecookies.
+## Deployment
 
-De gateway geeft het door Vercel vastgestelde client-IP door. Configureer een eventuele extra reverse proxy voor de backend om uitsluitend vertrouwde proxyheaders te behouden, zodat de bestaande rate limits per bezoeker blijven werken.
+```powershell
+npm.cmd ci
+npm.cmd run check
+npm.cmd test
+npm.cmd run db:backup
+npm.cmd run db:init
+vercel.cmd deploy --prod --yes
+npm.cmd run cloud:verify
+```
 
-Vercel-previewdomeinen zijn niet automatisch toegestane CSRF-origins op een productiebackend. Gebruik een aparte stagingbackend met de juiste `PUBLIC_URL` voor functionele previewtests; zet CSRF-controle niet uit.
+Pas versiegebonden migraties expliciet toe vóór de nieuwe code. Laat Vercel dependencies installeren voor de Linux-renderer; gebruik geen Windows-prebuilt deployment. Gelicentieerde fonts en de publieke Supabase-CA worden meegebundeld.
 
-## Controle na deployment
+Voor een nieuwe installatie: `npm run cloud:setup` maakt/verifieert de private bucket en schrijft een genegeerd productie-envbestand. `node scripts/vercel-env.js` importeert dit in het gekoppelde project. Dit is initiële setup: controleer bestaande configuratie vóór herhalen, omdat setup enrollment sluit en verificatievlaggen op false zet. `npm run cloud:scheduler` installeert onderhoud met de bijbehorende Vault-secret. Zie [SUPABASE.md](SUPABASE.md).
 
-- Zonder backend: websitebestanden en navigatieroutes zijn bereikbaar; `/api/session` en `/health` geven 503 met `BACKEND_NOT_CONFIGURED`. De site toont dat de service nog niet is aangesloten. Dit is geen functionele volledige PostFax-installatie.
-- Met backend: `/health` geeft pas 200 als de backenddatabase en MQTT-worker gezond zijn. Controleer daarna accountregistratie/login, sessiecookies, vrienden, een claim en een daadwerkelijke printronde.
-- Backend onbereikbaar: de gateway geeft 502 met `BACKEND_UNAVAILABLE`; statuscodes van een bereikbare backend blijven behouden, inclusief diens 503-healthstatus.
+## Controle en grenzen
 
-De gateway streamt uploads en downloads, maar Vercel Function-limieten blijven van toepassing. De bestaande backend accepteert grotere uploads dan Vercels standaard 4,5 MB-requestlimiet; grote foto/firmwareuploads moeten binnen die limiet blijven of via een aparte directe-uploadroute worden ingericht. Een Vercel Function heeft bovendien een maximale requestduur. Dit is geen MQTT-tunnel.
+Cloud-verificatie controleert health, sessiecookies/CSRF, device- en onderhoudsautorisatie, privé-Storage en onderhoud. Het maakt en verwijdert een eigen opslagprobe, zonder accounts of printerjobs aan te maken. Het resultaat staat zonder secrets in data/cloud-verification.json.
+
+Health geeft pas 200 als de database met actuele migraties en private bucket bereikbaar zijn. Het rapporteert transport:https-poll, pilot:true en launch_ready:false zolang fysiek bewijs ontbreekt.
+
+De browser ververst zichtbaar elke 30 seconden en onmiddellijk na acties/focus. Compositie-JSON is begrensd op 4.000.000 bytes; foto's worden vóór upload verkleind. Devices pollingen normaal elke 30 seconden en wisselen relevante events onmiddellijk uit. Geen long polls of persistente verbindingen.
+
+Gebruik geen previewdomain met productiecredentials: CSRF, ondertekende links en firmware-origin horen bij de vaste productiehost. Staging heeft een eigen schema/bucket/secrets nodig.
+
+C3/S3-images, USB-instructies en rollback: [firmware/README.md](../firmware/README.md). De twee echte IDs, fysieke provisioning/acceptatie en de 48-uursproef met gemeten gratis quota zijn nog launchvoorwaarden. Zie [ACCEPTANCE.md](ACCEPTANCE.md).
 
 Officiële documentatie: [Express op Vercel](https://vercel.com/docs/frameworks/backend/express), [Function-limieten](https://vercel.com/docs/functions/limitations).

@@ -3,7 +3,8 @@
   "framework": "express",
   "functions": {
     "app.js": {
-      "includeFiles": "public/index.html"
+      "includeFiles": "{public/**,infra/supabase-root.crt}",
+      "maxDuration": 60
     }
   }
 }

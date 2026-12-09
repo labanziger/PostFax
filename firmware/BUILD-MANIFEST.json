@@ -1,0 +1,56 @@
+{
+  "version": "0.2.0",
+  "transport": "https-v1",
+  "flashed": false,
+  "physicalVerified": false,
+  "buildVersions": {
+    "platformio": "6.2.0",
+    "espressif32": "6.13.0",
+    "arduinoEsp32": "2.0.17",
+    "WiFiManager": "2.0.17",
+    "ArduinoJson": "7.4.3"
+  },
+  "boards": [
+    {
+      "board": "lolin_c3_mini",
+      "file": "postfax-0.2.0-lolin_c3_mini.bin",
+      "bytes": 1153296,
+      "sha256": "93f97a196696c5731d8e19eabe5ddae68e83f79896b017a896ffc685cf05b94e",
+      "application_offset": "0x10000"
+    },
+    {
+      "board": "lolin_s3_mini",
+      "file": "postfax-0.2.0-lolin_s3_mini.bin",
+      "bytes": 1078048,
+      "sha256": "ce7e97b3c06a55204b00d057de7add0367b35ddbc7df556bc262d2b867992f51",
+      "application_offset": "0x10000"
+    }
+  ],
+  "trust": {
+    "hostname": "post-fax.vercel.app",
+    "verified": true,
+    "rootSource": "Node.js bundled Mozilla public root certificates",
+    "rootSubject": "C=US\nO=Google Trust Services LLC\nCN=GTS Root R1",
+    "rootSHA256": "D9:47:43:2A:BD:E7:B7:FA:90:FC:2E:6B:59:10:1B:12:80:E0:E1:C7:E4:E4:0F:A3:C6:88:7F:FF:57:A7:F4:CF",
+    "validFrom": "Jun 22 00:00:00 2016 GMT",
+    "validTo": "Jun 22 00:00:00 2036 GMT",
+    "chain": [
+      {
+        "subject": "CN=*.vercel.app",
+        "issuer": "C=US\nO=Google Trust Services\nCN=WR1",
+        "SHA256": "B7:80:BC:CE:A3:10:43:38:B0:F1:DF:B6:18:D1:61:31:04:D8:0C:3B:A1:27:E1:9D:C9:30:7F:2C:9C:56:DF:C4"
+      },
+      {
+        "subject": "C=US\nO=Google Trust Services\nCN=WR1",
+        "issuer": "C=US\nO=Google Trust Services LLC\nCN=GTS Root R1",
+        "SHA256": "B1:0B:6F:00:E6:09:50:9E:87:00:F6:D3:46:87:A2:BF:CE:38:EA:05:A8:FD:F1:CD:C4:0C:3A:2A:0D:0D:0E:45"
+      },
+      {
+        "subject": "C=US\nO=Google Trust Services LLC\nCN=GTS Root R1",
+        "issuer": "C=BE\nO=GlobalSign nv-sa\nOU=Root CA\nCN=GlobalSign Root CA",
+        "SHA256": "3E:E0:27:8D:F7:1F:A3:C1:25:C4:CD:48:7F:01:D7:74:69:4E:6F:C5:7E:0C:D9:4C:24:EF:D7:69:13:39:18:E5"
+      }
+    ],
+    "checkedAt": "2026-12-09T20:23:45.627Z"
+  }
+}

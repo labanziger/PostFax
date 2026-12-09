@@ -4,12 +4,14 @@ import QRCode from 'qrcode';
 import { mkdir, readFile, writeFile, rename, rm, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import { printerProfile as p, validateBitmap, estimatedLength } from './profile.js';
 import { hash, requireThat } from './security.js';
 
-for (const font of ['C:/Windows/Fonts/arial.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf']) {
-  try { GlobalFonts.registerFromPath(font, 'PostFax'); } catch { /* use platform font fallback */ }
+for (const font of [fileURLToPath(new URL('../public/fonts/NotoSans.ttf',import.meta.url)), 'C:/Windows/Fonts/arial.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']) {
+  try { if(GlobalFonts.registerFromPath(font, 'PostFax'))break; } catch { /* use platform font fallback */ }
 }
+try{GlobalFonts.registerFromPath(fileURLToPath(new URL('../public/fonts/NotoSansMono.ttf',import.meta.url)),'PostFax Mono');}catch{}
 export function packRaster(pixels, width, height, dither = false) {
   validateBitmap(width, height, Buffer.alloc(height * p.bytes_per_row));
   if (pixels.length !== width * height) throw new Error('Onjuist aantal rasterpixels.');
@@ -45,7 +47,7 @@ export function decodeImage(data) {
   requireThat(match && match[2].length <= 6 * 1024 * 1024,400,'Gebruik PNG, JPEG of WebP, maximaal 4 MB.');
   return Buffer.from(match[2], 'base64');
 }
-const font = (size, family='sans') => `${size}px ${family === 'mono' ? 'monospace' : 'PostFax, sans-serif'}`;
+const font = (size, family='sans') => `${size}px ${family === 'mono' ? 'PostFax Mono, monospace' : 'PostFax, sans-serif'}`;
 function linesFor(text, ctx, width) {
   const lines=[];
   for (const paragraph of text.split('\n')) {
@@ -153,6 +155,7 @@ export function calibrationRaster(height=3900){
 export class RasterStorage {
   constructor(dir){this.dir=path.join(dir,'private');}
   async init(){await mkdir(this.dir,{recursive:true});}
+  async health(){await readdir(this.dir);return true;}
   location(id,ext){requireThat(/^[a-f0-9-]{36}$/.test(id),400,'Ongeldig bestand.');return path.join(this.dir,`${id}.${ext}`);}
   async put(render){
     validateBitmap(p.bitmap_width_px,render.height,render.bytes);

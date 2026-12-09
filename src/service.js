@@ -177,6 +177,8 @@ export class PostFaxService {
     await this.led(tx,device.id);
   }
   async stopBatch(tx,job,error,uncertain=false) {
+    // A stopped intent must never remain deliverable after a reboot, timeout or recovery.
+    await tx.query("UPDATE commands SET state='cancelled',error=$2 WHERE job_id=$1 AND state IN ('queued','sending')",[job.id,error]);
     await tx.query('UPDATE jobs SET state=$2,error=$3 WHERE id=$1',[job.id,uncertain?'uncertain':'failed',error]);
     await tx.query('UPDATE messages SET state=$2,error=$3 WHERE id=$1',[job.message_id,uncertain?'uncertain':'failed',error]);
     if(job.batch_id) {
@@ -206,11 +208,12 @@ export class PostFaxService {
     if(job.batch_id && !(await tx.one("SELECT id FROM jobs WHERE batch_id=$1 AND state='authorized'",[job.batch_id])))await tx.query("UPDATE batches SET state='complete' WHERE id=$1",[job.batch_id]);
     await this.led(tx,job.device_id);
   }
-  async receive(deviceId,topic,payload,retained=false) {
+  async receive(deviceId,topic,payload,retained=false,context={}) {
     if(!payload || payload.v!==1)return;
     if(topic==='status') {
       if(retained)return;
       await this.db.tx(async tx=>{
+        if(context.httpBootId){const d=await tx.one('SELECT http_boot_id FROM devices WHERE id=$1',[deviceId]);requireThat(d?.http_boot_id===context.httpBootId,403,'Device-boot gewijzigd.');}
         await tx.query('UPDATE devices SET online=$2 WHERE id=$1',[deviceId,payload.online===true]);
         if(payload.online===false){
           const active=await tx.rows("SELECT * FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[deviceId]);
@@ -225,7 +228,17 @@ export class PostFaxService {
       await this.db.tx(async tx=>{
         const d=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
         if(!d)return;
-        const reboot=payload.uptime_ms+2000<Number(d.last_uptime);
+        if(context.httpBootId)requireThat(d.http_boot_id===context.httpBootId,403,'Device-boot gewijzigd.');
+        // HTTP has an explicit per-boot identity and 64-bit monotonic uptime. A late
+        // timed-out request may arrive after a newer request on another instance.
+        if(context.httpBootId && payload.uptime_ms<Number(d.last_uptime))return;
+        if(context.httpBootId&&payload.led?.effect&&payload.led.effect!==d.desired_led){
+          // LED operations are idempotent and can be reconciled after a lost
+          // response. Print operations deliberately have no such retry path.
+          await tx.query("UPDATE commands SET state='cancelled',error='led_reconciled' WHERE device_id=$1 AND type='led' AND state IN ('queued','sending')",[deviceId]);
+          await tx.query('UPDATE devices SET last_led=NULL WHERE id=$1',[deviceId]);
+        }
+        const reboot=!context.httpBootId && payload.uptime_ms+2000<Number(d.last_uptime);
         await tx.query('UPDATE devices SET state=$2,state_at=$3,last_uptime=$4,boot_epoch=boot_epoch+$5 WHERE id=$1',[deviceId,JSON.stringify(payload),now(),payload.uptime_ms,reboot?1:0]);
         if(reboot){
           const jobs=await tx.rows("SELECT * FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[deviceId]);
@@ -239,7 +252,8 @@ export class PostFaxService {
     await this.db.tx(async tx=>{
       const device=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
       if(!device)return;
-      const key=hash(`${deviceId}:${device.boot_epoch}:${payload.seq}:${payload.uptime_ms}:${payload.type}`);
+      if(context.httpBootId)requireThat(device.http_boot_id===context.httpBootId,403,'Device-boot gewijzigd.');
+      const key=context.eventKey||hash(`${deviceId}:${device.boot_epoch}:${payload.seq}:${payload.uptime_ms}:${payload.type}`);
       const insert=await tx.one('INSERT INTO events(event_key,device_id,type,seq,boot_epoch,received_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING event_key',[key,deviceId,payload.type,payload.seq,device.boot_epoch,now()]);
       if(!insert)return;
       if(payload.type==='button') {
@@ -272,16 +286,18 @@ export class PostFaxService {
         } else if(payload.status==='failed')await this.stopBatch(tx,job,String(payload.error||'unknown_error').slice(0,100),['download_incomplete','printer_busy'].includes(payload.error));
       } else if(payload.type==='ota') {
         if(!['downloading','verifying','rebooting','success','rolled_back','failed'].includes(payload.status))return;
-        await tx.query("UPDATE ota_deployments SET state=$2,error=$3 WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed')",[deviceId,payload.status,payload.error?String(payload.error).slice(0,100):null]);
+        if(context.httpBootId)await tx.query("UPDATE ota_deployments SET state=$2,error=$3 WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed') AND release_id IN (SELECT id FROM releases WHERE version=$4 AND board=$5)",[deviceId,payload.status,payload.error?String(payload.error).slice(0,100):null,payload.version||'',payload.board||'']);
+        else await tx.query("UPDATE ota_deployments SET state=$2,error=$3 WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed')",[deviceId,payload.status,payload.error?String(payload.error).slice(0,100):null]);
       }
     });
     if(payload.type==='button' && payload.queued===false && payload.age_ms===0 && payload.press==='short')await this.issueClaim(deviceId,true);
   }
-  async dispatchCandidates() {
+  async dispatchCandidates(deviceId=null,bootId=null) {
     return this.db.tx(async tx=>{
       const stale=await tx.rows("SELECT * FROM jobs WHERE state IN ('dispatched','accepted','printing') AND deadline<$1",[now()]);
       for(const j of stale)await this.stopBatch(tx,j,'terminal_event_timeout',true);
-      const devices=await tx.rows('SELECT * FROM devices WHERE online=TRUE');
+      const devices=deviceId?await tx.rows('SELECT * FROM devices WHERE online=TRUE AND id=$1',[deviceId]):await tx.rows('SELECT * FROM devices WHERE online=TRUE');
+      if(bootId)requireThat(devices[0]?.http_boot_id===bootId,403,'Device-boot gewijzigd.');
       for(const d of devices) {
         if(!deviceReady(d) || await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing','uncertain')",[d.id]))continue;
         if(await tx.one("SELECT id FROM ota_deployments WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed','uncertain')",[d.id]))continue;
@@ -302,9 +318,13 @@ export class PostFaxService {
         await tx.query("INSERT INTO attempts(id,job_id,command_id,created_at,state) VALUES($1,$2,$3,$4,'dispatch_intent')",[randomUUID(),job.id,commandId,now()]);
         await this.led(tx,d.id);
       }
-      const commands=await tx.rows("SELECT c.* FROM commands c JOIN devices d ON d.id=c.device_id WHERE c.state='queued' AND d.online=TRUE ORDER BY c.created_at,c.id");
+      const commands=await tx.rows("SELECT c.* FROM commands c JOIN devices d ON d.id=c.device_id WHERE c.state='queued' AND d.online=TRUE"+(deviceId?' AND c.device_id=$1':'')+" ORDER BY CASE WHEN c.type='print' THEN 0 ELSE 1 END,c.created_at,c.id",deviceId?[deviceId]:[]);
       const selected=[], counts=new Map();
       for(const c of commands) {
+        if(c.job_id){
+          const eligible=await tx.one("SELECT j.id FROM jobs j JOIN batches b ON b.id=j.batch_id WHERE j.id=$1 AND j.state='dispatched' AND b.state='active'",[c.job_id]);
+          if(!eligible){await tx.query("UPDATE commands SET state='cancelled',error='job_not_deliverable' WHERE id=$1",[c.id]);continue;}
+        }
         const count=counts.get(c.device_id)||0;
         if(count>=4)continue; // tick is once a second; 4 leaves headroom
         const d=devices.find(d=>d.id===c.device_id);
@@ -357,6 +377,10 @@ export class PostFaxService {
       const expired=await tx.rows('SELECT r.id FROM renders r WHERE r.expires>0 AND r.expires<$1 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.render_id=r.id AND m.state NOT IN (\'printed\',\'discarded\'))',[now()]);
       for(const r of expired)await this.scheduleDelete(tx,r.id);
       await tx.query('DELETE FROM sessions WHERE expires<$1',[now()]);
+      await tx.query('DELETE FROM device_http_sessions WHERE expires<$1',[now()]);
+      await tx.query('DELETE FROM device_http_requests WHERE created_at<$1',[now()-86400000]);
+      await tx.query('DELETE FROM device_retired_boots WHERE retired_at<$1',[now()-30*86400000]);
+      await tx.query('DELETE FROM rate_limit_buckets WHERE expires<$1',[now()]);
       await tx.query('DELETE FROM events WHERE received_at<$1',[now()-30*86400000]);
       await tx.query('DELETE FROM audit WHERE created_at<$1',[now()-30*86400000]);
       await tx.query('DELETE FROM notifications WHERE created_at<$1',[now()-90*86400000]);
@@ -372,6 +396,10 @@ export class PostFaxService {
       await tx.query('DELETE FROM claims WHERE expires<$1',[now()-86400000]);
       await tx.query("DELETE FROM commands WHERE job_id IS NULL AND state NOT IN ('queued','sending') AND created_at<$1 AND NOT EXISTS(SELECT 1 FROM ota_deployments WHERE command_id=commands.id)",[now()-30*86400000]);
     });
+    await this.flushDeletions();
+    await this.storage.sweepOrphans(this.db);
+  }
+  async flushDeletions(){
     const deletions=await this.db.rows('SELECT * FROM deletions LIMIT 100');
     for(const deletion of deletions){
       try{
@@ -384,6 +412,5 @@ export class PostFaxService {
         });
       }catch{await this.db.query('UPDATE deletions SET tries=tries+1 WHERE render_id=$1',[deletion.render_id]);}
     }
-    await this.storage.sweepOrphans(this.db);
   }
 }

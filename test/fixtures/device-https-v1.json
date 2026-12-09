@@ -1,0 +1,6 @@
+{
+  "session": {"v":1,"device_id":"slip-aabbccddeeff","secret":"0123456789abcdef0123456789abcdef","boot_id":"00112233445566778899aabbccddeeff"},
+  "exchange": {"v":1,"boot_id":"00112233445566778899aabbccddeeff","request_id":"ffeeddccbbaa99887766554433221100","state":{"v":1,"device_id":"slip-aabbccddeeff","uptime_ms":12000,"printer":"idle","paper":"ok","fw":"0.2.0","board":"lolin_c3_mini"},"events":[]},
+  "button": {"v":1,"type":"button","seq":1,"uptime_ms":12000,"ts":1800000000000,"press":"short","queued":false,"age_ms":0},
+  "led": {"v":1,"id":"11111111-2222-4333-8444-555555555555","type":"led","effect":"solid","color":"#00CC66","brightness":200,"period_ms":2000,"duration_ms":0}
+}

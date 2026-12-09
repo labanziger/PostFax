@@ -1,6 +1,6 @@
 # POSTFAX — The internet, on paper.
 
-Een werkende lokale full-stack MVP voor bestaande Slip v1-printers. Accounts, vriendschappen, fysieke claims, gemengde composities, exacte 1-bit-renders, persistente FIFO-post, echte MQTT en herstel na storingen. De service blijft werken als alle browsers sluiten.
+PostFax draait als beperkte HTTPS-pilot op **https://post-fax.vercel.app**: website, API en renderer op Vercel; PostgreSQL, privébestanden en gepland onderhoud op Supabase. Accounts zijn alleen met een eenmalige uitnodiging toegankelijk. Printer-enrollment blijft gesloten totdat de twee echte device-IDs bekend zijn. De lokale MQTT-route blijft beschikbaar voor rollback en regressietests.
 
 **Echte hardware, papierkalibratie en productie-TLS hebben aparte acceptatiecriteria. Een geslaagde simulatorproef is geen bewijs dat twee fysieke printers op verschillende netwerken al werken.** Zie [de actuele acceptatielijst](docs/ACCEPTANCE.md).
 
@@ -57,7 +57,7 @@ Dit gebruikt een echte PostgreSQL-server en persistente volumes. Standaard staan
 
 ## Supabase PostgreSQL
 
-De permanente backend ondersteunt Supabase via de PostgreSQL **Session pooler** op poort 5432. Zet de URI uit het Supabase Connect-paneel in de genegeerde lokale `.env` als `DATABASE_URL`. Een HTTPS-project-URL of API-key is daarvoor niet voldoende. Zie [SUPABASE.md](docs/SUPABASE.md).
+De Vercel-app gebruikt Supabase via de PostgreSQL **Session pooler** op poort 5432. Zet de URI uit het Supabase Connect-paneel in de genegeerde lokale `.env` als `DATABASE_URL`. Privé-Storage gebruikt daarnaast een server-only Supabase secret key. Zie [SUPABASE.md](docs/SUPABASE.md).
 
 Supabase gebruikt standaard het eigen schema `postfax` en een TLS-verbinding met certificaat- en hostnamecontrole. Het publieke Supabase-rootcertificaat is meegeleverd in `infra/supabase-root.crt`.
 
@@ -66,15 +66,15 @@ npm.cmd run db:check
 npm.cmd run db:init
 ```
 
-`db:check` controleert alleen de verbinding en schematoegang, zonder credentials te tonen of gegevens te wijzigen. `db:init` maakt de tabellen idempotent aan. Bestaande lokale PGlite-data wordt niet automatisch naar Supabase gekopieerd. Docker Compose gebruikt een expliciete `DATABASE_URL` uit `.env` als deze is ingesteld; anders blijft de meegeleverde lokale PostgreSQL-service de standaard.
+`db:check` controleert verbinding en schematoegang zonder credentials te tonen. `db:init` past versiegebonden migraties expliciet toe vóór deployment; Vercel cold starts migreren niets. Lokale PGlite-accounts en post worden niet overgezet. Docker Compose gebruikt een expliciete `DATABASE_URL` uit `.env` indien ingesteld.
 
 ## Website op Vercel
 
-Vercel gebruikt `app.js` als Express-entrypoint. De bestaande permanente app, database, MQTT-broker en worker blijven op een aparte server draaien via `npm start` of Docker Compose. Die processen starten niet binnen een Vercel Function.
+Vercel gebruikt `app.js` als Express-entrypoint voor de echte applicatie, browser-API, HTTPS device-API en renderer. Er starten geen broker, intervalworker, diskdatabase, secretgenerator of startup-recovery in een function. Supabase Cron roept het geauthenticeerde onderhoudsendpoint aan wanneer werk vervalt. Je pc hoeft voor deze cloudroute niet aan te blijven.
 
-Importeer de repository met preset **Express** (de UI kan dit als **Node** tonen), root `./`, installcommand `npm ci`, zonder buildcommand en zonder eigen outputdirectory. Node.js is vastgezet op 24.x. Zie [VERCEL.md](docs/VERCEL.md) voor de backendverbinding en controles.
+Importeer de repository met preset **Express** (de UI kan dit als **Node** tonen), root `./`, installcommand `npm ci`, zonder buildcommand en zonder eigen outputdirectory. Node.js is vastgezet op 24.x. Zie [VERCEL.md](docs/VERCEL.md) voor configuratie, deployment en controles.
 
-Zonder `POSTFAX_BACKEND_URL` kan de website worden gedeployd, maar geven API- en healthrequests expliciet HTTP 503. Accounts en printen werken pas als de permanente backend is ingericht en verbonden; een geslaagde websitebuild bewijst geen werkende printerservice.
+De HTTPS-firmware en gedeelde contractfixtures staan in [firmware/](firmware/README.md) en [DEVICE-HTTPS-V1.md](docs/DEVICE-HTTPS-V1.md). Beide boardtargets zijn gebouwd. Geen printer is geflasht. `/health` rapporteert expliciet `launch_ready:false` zolang de fysieke acceptatie ontbreekt.
 
 ## Beheer en kalibratie
 
@@ -94,16 +94,16 @@ Tests gebruiken een aparte tijdelijke database, HTTP-poort 3117 en MQTT-poort 18
 
 ## Productie
 
-Productie is bewust geblokkeerd totdat de TLS-gates uit [HARDWARE.md](docs/HARDWARE.md) daadwerkelijk zijn geverifieerd. De aangeleverde `certs/ca.pem` bevat geen certificaat. Een root-CA toevoegen aan een bronbestand werkt pas op apparaten nadat een expliciet geautoriseerde build/installatie is gedaan. Bronfirmware is ongewijzigd bewaard in `docs/firmware-reference`.
+De beperkte cloudpilot gebruikt `PILOT_MODE=true` om fysieke verificatie te kunnen verzamelen; dit verklaart geen volledige launch gereed. Uitnodigingen, serversecrets, geverifieerde database-TLS, privé-Storage en beperkte enrollment blijven verplicht. Na de fysieke TLS-/papierproeven en een gemeten 48-uursproef met de pc uit kan de launchgate worden afgetekend. Zie [ACCEPTANCE.md](docs/ACCEPTANCE.md).
 
-Extern PostgreSQL, HTTPS, mqtts, expliciete sterke secrets, beperkte TOFU-enrollment, uitgeschakelde simulator en testbewijs zijn verplicht in productiemodus. Voor HTTPS is een Caddy-profiel geleverd; MQTT TLS wordt rechtstreeks door de broker getermineerd met afzonderlijk aangeleverde cert/key. Eén service-instantie; geen onbewezen horizontale schaalbelofte. Meer gebruikers/printers vereisen geen schemawijziging.
+De HTTPS-build bevat een publieke root-CA voor de productiehost en weigert ongeldige TLS-verbindingen. De originele firmware met lege CA is ongewijzigd bewaard in `docs/firmware-reference`; bronwijzigingen werken pas op apparaten na bewuste provisioning. Lokale MQTT-productie heeft afzonderlijke broker-TLS-gates. Hosting richt zich op €0 binnen de gratis quota voor een persoonlijke, niet-commerciële pilot; werkelijk verbruik is nog niet gemeten.
 
 ## Privacy en beperkingen
 
 - Geen digitale inbox, inhoudsarchief of leesbevestigingen. Ontvangers zien alleen afzender/status van wachtende post.
 - Tekst/originele foto's worden niet apart opgeslagen: alleen het canonieke raster en een preview. Browserconcepten worden niet naar localStorage geschreven.
 - Concept-renders vervallen na 1 uur. Niet-geprinte, mislukte en onzekere post blijft behouden. Succes/welbewust weggooien trekt toegang direct in en plant herhaalbare verwijdering (standaard binnen 15 seconden).
-- Bezorgmetadata 90 dagen; events/audit 30 dagen; sessies 7 dagen. Back-ups moeten door de operator versleuteld en met maximaal 7 dagen retentie worden ingericht; die dienst is niet inbegrepen.
+- Bezorgmetadata 90 dagen; events/audit 30 dagen; sessies 7 dagen. `npm run db:backup` maakt een versleutelde lokale snapshot, verifieert tabelherstel in een tijdelijke teruggerolde transactie en bewaart maximaal 7 dagen aan gemaakte archieven. Dit commando draait alleen wanneer aangeroepen; bewaar de restore-key apart en privé.
 - Geen e-mail/password-resetdienst, e-mailverificatie of publieke anti-spamoperatie ingericht. Wachtwoord wijzigen kan met het huidige wachtwoord.
 - Één ontvangende printer per account in de interface. Ontkoppelen vereist een afgehandelde wachtrij; reeds verstuurde of onzekere jobs worden nooit stilzwijgend gemigreerd.
 - Nederlands en Latijnse diakritische tekens zijn getest. Andere schriften/emoji hangen af van de geïnstalleerde rendererfonts; geen onbewezen universele glyphdekking.

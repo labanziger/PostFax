@@ -10,12 +10,17 @@
     "start": "node --env-file-if-exists=.env src/server.js",
     "dev": "node --watch --env-file-if-exists=.env src/server.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "test:unit": "node --test test/raster.test.js test/security.test.js test/vercel.test.js test/database.test.js",
+    "test:unit": "node --test test/raster.test.js test/security.test.js test/vercel.test.js test/database.test.js test/storage.test.js",
     "test:integration": "node --test --test-concurrency=1 test/integration.test.js",
     "simulate": "node --env-file-if-exists=.env src/simulator-cli.js",
     "doctor": "node --env-file-if-exists=.env scripts/doctor.js",
     "db:check": "node --env-file-if-exists=.env scripts/database-check.js",
     "db:init": "node --env-file-if-exists=.env scripts/database-init.js",
+    "db:backup": "node --env-file-if-exists=.env scripts/database-backup.js",
+    "cloud:setup": "node --env-file-if-exists=.env scripts/cloud-setup.js",
+    "cloud:verify": "node scripts/cloud-verify.js",
+    "cloud:scheduler": "node scripts/scheduler-setup.js",
+    "pilot:invites": "node --env-file-if-exists=.env scripts/pilot-invites.js",
     "check": "node scripts/check.js"
   },
   "dependencies": {

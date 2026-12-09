@@ -5,3 +5,10 @@ coverage/
 *.log
 test-results/
 .DS_Store
+.vercel/
+firmware/.pio/
+firmware/.build-env/
+firmware/.cache/
+
+.env.*
+!.env.example

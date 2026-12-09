@@ -1,8 +1,31 @@
-# MVP-acceptatie — stand 1 december 2026
+# PostFax-acceptatie — stand 9 december 2026
 
 De lokale softwareketen is functioneel. **Het volledige fysieke MVP is pas behaald wanneer ook twee echte printers, papierkalibratie en geverifieerde TLS op verschillende internetnetwerken zijn afgetekend.** De simulator telt niet als vervanging voor die fysieke criteria.
 
-## Uitgevoerde softwarechecks
+## Actuele HTTPS-pilot
+
+- Website/API/renderer gedeployd op https://post-fax.vercel.app. Health: database=true, storage=true, transport=https-poll, pilot=true, **launch_ready=false**.
+- Supabase privé-schema met migraties 001 en 002; private bucket; voorwaardelijke 15-seconden-cron met Vault-authenticatie en lease tegen overlap.
+- **35/35 serverregressietests geslaagd**, inclusief bestaande MQTT-keten en HTTPS FIFO, dubbele events/concurrente exchanges, cold starts, verlopen tokens, credentialreset, reboot, verloren respons en ingetrokken snapshots.
+- **3/3 firmware-harnesstests geslaagd**. Beide echte C3/S3-crossbuilds geslaagd, 16 compile-asserties per target. Boardbestanden en hashes: firmware/BUILD-MANIFEST.json.
+- Live cloudverificatie: Secure/HttpOnly/SameSite-sessie, browser-CSRF, geweigerde onbekende device, onderhoudsauthenticatie, byte-exact private Storage met anonieme toegang geweigerd en probe verwijderd. Geen accounts of printerjobs gemaakt.
+- Versleutelde databasebackup en transactie-gebaseerde herstelcontrole uitgevoerd; echte pilotinhoud/volledig objectherstel nog apart oefenen.
+- Twee eenmalige uitnodigingen in genegeerd data/pilot-invites.txt. Geen accounts ingeschreven. Device-enrollment gesloten, geen apparaten toegelaten.
+- Originele firmware onveranderd; nieuwe HTTPS-firmware uitsluitend gebouwd, **niets geflasht of gereset**.
+
+### Open launchvoorwaarden
+
+1. Echte IDs en boards vaststellen, expliciete twee-device-allowlist instellen.
+2. Eerst één printer bewust via USB provisionen en volledig verifiëren, daarna de tweede. Bestaande instellingen en rollback bewaren.
+3. Claims/vriendschap, tekst/foto beide richtingen, LED/short/double, stroomuitval/paper-out/CTS/onzeker herstel op twee internetverbindingen.
+4. Negatieve CA-/hostname-/tijdtests en betrouwbaar HTTPS op echte hardware.
+5. Maximale afdruk inclusief feeds meten tegen het 500mm-doel.
+6. 48 uur met pc uit; invocations, CPU, database/Storage-groei en egress meten en naar maandverbruik extrapoleren.
+7. Versleutelde backup met echte pilotinhoud en volledige herstelproef.
+
+€0 is het doel binnen gratis quota voor een persoonlijke, niet-commerciële pilot; dit is nog geen gemeten resultaat. Zet fysieke gates uitsluitend na echte observaties. Noem de volledige pilot pas live nadat alle launchvoorwaarden slagen.
+
+## Historisch bewijs: lokale MQTT-MVP, 1 december
 
 `npm test`: **22 tests geslaagd** bij de laatste volledige run; twee accounts met echte MQTT-simulators, echte HTTP-downloads en persistente PostgreSQL (PGlite) op schijf. `npm run check`: **18 JavaScript-bestanden, 0 syntaxfouten**. Referentiecontrole: **17 firmwarebronbestanden, 0 wijzigingen** tegenover de actuele aangeleverde src-map. Tests gebruiken tijdelijke data en raken fysieke printers niet aan.
 
@@ -47,11 +70,11 @@ Browser: registratie, QR-claimbon ontvangen en koppelen, Mijn drukpers, tekst me
 
 ## Grenzen die expliciet blijven
 
-- Geen publieke productieomgeving of domein aangemaakt; geen externe hosting/certificaataccounts aangeleverd.
+- De huidige HTTPS-pilot is hieronder beschreven; de lokale MQTT-opstelling blijft een rollbackpad.
 - Docker/PostgreSQL-serverpad is geconfigureerd maar hier niet op Docker gedraaid; Docker is op deze pc niet beschikbaar. De lokale echte embedded PostgreSQL-route wel.
 - Geen firmwareflash, factory reset, baud- of warmtestelling uitgevoerd. Productie-CA toevoegen/installeren is een latere expliciete provisioningshandeling.
 - Geen onafhankelijke fysieke papiercontrole mogelijk vanuit de firmware. “Printed” blijft device-reported UART-voltooiing.
-- Eén permanente app/brokerinstantie; geen clusterclaim. Publieke e-mailverificatie/password-reset en publieke abuse-operatie zijn niet ingericht.
+- De lokale MQTT-route gebruikt één permanente instantie; de cloudroute gebruikt korte Vercel-aanvragen en PostgreSQL-transacties. Publieke e-mailverificatie/password-reset en publieke abuse-operatie zijn niet ingericht.
 
 ## Fysiek aftekenformulier
 
@@ -64,7 +87,7 @@ Browser: registratie, QR-claimbon ontvangen en koppelen, Mijn drukpers, tekst me
 | Tekst/foto/gemengd | open | open | fysieke afdruk |
 | 3900 rijen + 2 feeds ≤500mm | open | open | meetlint, totale mm, profiel |
 | Offline/reconnect/partial herstel | open | open | behoud inhoud + correcte status |
-| Embedded root-CA / MQTT TLS / HTTPS | open | open | verified verbinding |
+| Embedded root-CA / HTTPS API en downloads | open | open | verified verbinding |
 | Ongeldige CA/hostname geweigerd, tijd correct | open | open | negatieve TLS-test |
 | Verschillende internetnetwerken | open | open | volledige correspondentie |
 

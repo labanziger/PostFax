@@ -1,0 +1,182 @@
+// Slip: a deliberately dumb cloud printer. The cloud decides; the device prints,
+// lights up, and reports button presses. Protocol: docs/cloud-protocol.md
+#include <Arduino.h>
+#include <WiFi.h>
+#include "button.h"
+#include "cloud.h"
+#include "led.h"
+#include "net.h"
+#include "ota.h"
+#include "printer.h"
+#include "settings.h"
+
+volatile uint32_t g_loopBeat = 0;
+
+// OTA downloads run in the loop task and may do a TLS handshake: needs more than the default 8 KB.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
+namespace {
+String portalAp, portalPass;
+
+// Called when the hotspot starts. Nothing is printed automatically;
+// a button press while the hotspot is open prints the setup slip.
+void onPortalStarted(const String& apName, const String& apPassword) {
+  portalAp = apName;
+  portalPass = apPassword;
+  Serial.println("[boot] hotspot open: press the button to print the setup slip");
+}
+
+void printSetupSlip() {
+  const String& apName = portalAp;
+  const String& apPassword = portalPass;
+  auto* job = new PrintJob();
+  job->text = "SLIP INSTELLEN\n"
+              "--------------------------------\n"
+              "1. Verbind met wifi\n"
+              "   Netwerk:    " + apName + "\n"
+              "   Wachtwoord: " + apPassword + "\n"
+              "2. Open http://192.168.4.1\n"
+              "   (opent meestal vanzelf)\n"
+              "--------------------------------\n"
+              "Apparaat: " + settings.deviceId + "\n"
+              "Firmware: " SLIP_FW_VERSION " (" SLIP_BOARD ")\n";
+  job->qr = "WIFI:T:WPA;S:" + apName + ";P:" + apPassword + ";;";
+  job->feed = 4;
+  printerEnqueue(job);
+}
+
+void onSettingsSaved() {
+  cloudReconfigure();
+  printerReinit();
+}
+
+void checkBootButton(bool& forcePortal) {
+  if (!buttonIsPressed()) return;
+  Serial.println("[boot] button held: release before 5 s = nothing, 5-10 s = hotspot, 10 s = factory reset");
+  uint32_t start = millis();
+  while (buttonIsPressed()) {
+    buttonPoll();
+    uint32_t held = millis() - start;
+    if (held >= BUTTON_FACTORY_RESET_MS) {
+      Serial.println("[boot] factory reset");
+      ledFlash(0xFF0000, 5);
+      delay(1500);
+      settingsFactoryReset();
+      ESP.restart();
+    }
+    if (held >= BUTTON_PORTAL_MS) forcePortal = true;
+    delay(10);
+  }
+  // swallow the release so the boot hold is not sent to the cloud as a press
+  uint32_t drain = millis();
+  while (millis() - drain < BUTTON_DOUBLE_GAP_MS + 50) {
+    buttonPoll();
+    delay(10);
+  }
+}
+
+void updateLed() {
+  LedSystem s = LedSystem::None;
+  if (otaInProgress()) s = LedSystem::Ota;
+  else if (netState() == NetState::Portal) s = LedSystem::Portal;
+  else if (WiFi.status() != WL_CONNECTED) s = LedSystem::NoWifi;
+  else if (!cloudConnected()) s = LedSystem::NoCloud;
+  ledSetSystem(s);
+}
+
+void printState() {
+  JsonDocument doc;
+  cloudStateJson(doc);
+  doc["cloud"] = cloudStatus();
+  serializeJsonPretty(doc, Serial);
+  Serial.println();
+}
+
+// Serial console: lets you test everything without a cloud.
+void serialConsole() {
+  static String line;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (line.length() < MQTT_BUFFER_SIZE) line += c;
+      continue;
+    }
+    line.trim();
+    if (line.startsWith("cmd ")) {
+      String json = line.substring(4);
+      cloudHandleCommand(json.c_str(), json.length(), "serial");
+    } else if (line == "state") {
+      printState();
+    } else if (line.startsWith("button ")) {
+      cloudButton(line.substring(7).c_str());
+    } else if (line == "portal") {
+      netOpenPortal();
+    } else if (line == "reboot") {
+      ESP.restart();
+    } else if (line == "factory-reset") {
+      settingsFactoryReset();
+      ESP.restart();
+    } else if (line.length()) {
+      Serial.println("commands: state | cmd {json} | button short|double|long | portal | reboot | factory-reset");
+    }
+    line = "";
+  }
+}
+
+void watchdogTask(void*) {
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    if (millis() - g_loopBeat > LOOP_WATCHDOG_MS) {
+      Serial.println("[watchdog] main loop stuck, rebooting");
+      delay(100);
+      ESP.restart();
+    }
+  }
+}
+}  // namespace
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);  // give USB serial a moment
+  otaBootCheck();
+  settingsLoad();
+  Serial.printf("\n[boot] Slip %s on %s (%s), id %s\n", SLIP_FW_VERSION, SLIP_BOARD, ESP.getChipModel(),
+                settings.deviceId.c_str());
+
+  buttonBegin();
+  ledBegin();
+  bool forcePortal = false;
+  checkBootButton(forcePortal);
+
+  printerBegin(cloudJobStatus);
+  cloudBegin();
+  NetCallbacks cb;
+  cb.portalStarted = onPortalStarted;
+  cb.settingsSaved = onSettingsSaved;
+  netBegin(forcePortal, cb);
+
+  g_loopBeat = millis();
+  xTaskCreate(watchdogTask, "watchdog", 2048, nullptr, 1, nullptr);
+  Serial.println("[boot] ready. Type 'help' for console commands.");
+}
+
+void loop() {
+  g_loopBeat = millis();
+  netLoop();
+  cloudLoop();
+  otaLoop(cloudConnected());
+
+  ButtonEvent e = buttonPoll();
+  if (e == ButtonEvent::Portal) {
+    netOpenPortal();
+  } else if (e != ButtonEvent::None && netState() == NetState::Portal) {
+    if (!printerBusy()) printSetupSlip();  // hotspot open: a press prints the setup slip
+  } else if (e != ButtonEvent::None) {
+    cloudButton(buttonEventName(e));
+  }
+
+  updateLed();
+  serialConsole();
+  delay(5);
+}

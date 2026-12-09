@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
@@ -13,23 +13,35 @@ const wrap = client => ({
 export async function openDatabase(config) {
   const {schema, poolOptions} = postgresSettings(config);
   const searchPath = `SET search_path TO "${schema}"`;
-  const pool = poolOptions ? new pg.Pool({...poolOptions, onConnect: client => client.query(searchPath)}) : null;
+  if(config.serverless && !poolOptions)throw new Error('Serverless vereist PostgreSQL.');
+  const pool = poolOptions ? new pg.Pool({...poolOptions, max:config.serverless?1:poolOptions.max, onConnect: client => client.query(searchPath)}) : null;
   if (pool) pool.on('error', error => console.error('PostgreSQL-pool:', error.code || error.name));
   const embedded = pool ? null : await PGlite.create(config.memory ? 'memory://' : path.join(config.dataDir, 'postgres'));
   const client = pool || embedded;
-  const sql = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
+  const initialize=config.initializeDatabase!==false;
+  const sql = initialize?await readFile(new URL('./schema.sql', import.meta.url), 'utf8'):'';
+  const migrations=initialize?await Promise.all((await readdir(new URL('./migrations/',import.meta.url))).filter(name=>name.endsWith('.sql')).sort().map(async name=>({name,sql:await readFile(new URL(`./migrations/${name}`,import.meta.url),'utf8')}))):[];
+  const migrate=async connection=>{
+    await connection.query('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)');
+    for(const migration of migrations){
+      if((await connection.query('SELECT id FROM schema_migrations WHERE id=$1',[migration.name])).rows.length)continue;
+      if(connection.exec)await connection.exec(migration.sql);else await connection.query(migration.sql);
+      await connection.query('INSERT INTO schema_migrations(id,applied_at) VALUES($1,$2)',[migration.name,Date.now()]);
+    }
+  };
   const setup = schema === 'public' ? '' : `CREATE SCHEMA IF NOT EXISTS "${schema}";`;
   try {
-    if (pool) {
+    if (pool && initialize) {
       const connection = await pool.connect();
       try {
         await connection.query('BEGIN');
         await connection.query('SELECT pg_advisory_xact_lock(7182300)');
         await connection.query(`${setup}\n${sql}`);
+        await migrate(connection);
         await connection.query('COMMIT');
       } catch (error) { await connection.query('ROLLBACK'); throw error; }
       finally { connection.release(); }
-    } else await embedded.exec(`${setup}\n${searchPath};\n${sql}`);
+    } else if(embedded && initialize){await embedded.exec(`${setup}\n${searchPath};\n${sql}`);await embedded.transaction(migrate);}
   } catch (error) { if (pool) await pool.end(); else await embedded.close(); throw error; }
   let chain = Promise.resolve();
   const db = {

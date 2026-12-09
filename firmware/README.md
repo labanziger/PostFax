@@ -1,0 +1,54 @@
+# Slip / PostFax HTTPS firmware 0.2.0
+
+Production copy of the original Slip source, implementing the parent repository's [HTTPS v1 contract](../docs/DEVICE-HTTPS-V1.md). The original `C:/Users/laban/Downloads/printer/printer` and archived `docs/firmware-reference` are unchanged. No board has been flashed or factory-reset.
+
+## Runtime
+
+- The existing portal cloud field accepts the HTTPS API origin, currently `https://post-fax.vercel.app`. Legacy NVS key `mqtt_url` is retained; there is no MQTT/plaintext fallback in this build.
+- A separate FreeRTOS task handles session renewal, HTTPS, retries and event acknowledgments. Button polling and the printer task continue independently.
+- Normal exchange every 30 seconds; buttons, relevant state transitions, acknowledgments and results wake an immediate exchange. Requests are serial, never long polls.
+- One random boot ID per boot. Tokens exist only in RAM. Device secret, device ID, Wi-Fi, LED settings, printer parameters and ownership are not reset.
+- Sixteen volatile events plus eight durable terminal-result slots. Persisted terminal JSON retains its original boot ID/sequence across reboot. Remove only acknowledged identities. Full/failed event storage blocks new print admission.
+- Printed IDs are persisted in the existing eight-entry NVS memory before completion reporting. Uncertain delivery never silently becomes a new job.
+
+## TLS
+
+`certs/ca.pem` is the public GTS Root R1 CA, obtained from Node's bundled Mozilla trust store after verified TLS inspection of `post-fax.vercel.app`. The CA manifest records observed chain, fingerprints and validity. This is a public certificate, not a credential. The server currently presents `*.vercel.app` via Google WR1, with GTS Root R1 available through a cross-signed chain. Firmware trusts the self-signed GTS Root R1 anchor.
+
+Missing CA or trustworthy NTP time fails closed. API, bitmap and OTA HTTPS certificates and hostnames must verify. Downloads stay on the configured origin, with exact Content-Length and identity encoding; redirects and chunked/compressed downloads are rejected. There is no `setInsecure` path.
+
+Before a hostname/CA change, independently inspect its public chain with `node scripts/provision-ca.mjs HOSTNAME`, review the manifest, rebuild both images and physically verify both boards. A root change requires firmware provisioning; a normal leaf renewal under the same root does not.
+
+## Build and tests
+
+Install PlatformIO into an isolated environment if not already available:
+
+```powershell
+python -m venv .build-env
+.\.build-env\Scripts\python.exe -m pip install platformio==6.2.0
+.\.build-env\Scripts\python.exe -m platformio run -e c3 -e s3
+.\.build-env\Scripts\python.exe scripts/package_artifacts.py
+node --test test/https-harness.mjs
+```
+
+Caches stay in ignored `.build-env`, `.platformio` and `.pio`. Compilation does not upload. The old auto-upload extra script is not enabled; board and port must be selected explicitly in a separately authorized provisioning session.
+
+`src/transport_policy_checks.cpp` has 16 assertions evaluated by both actual ESP32 compilers: ID canonicalization, fixed exchange/poll limits, Retry-After/backoff/jitter, millis rollover and session clock windows. It is also directly host-compilable with the C++11 command in its header. The Node harness checks shared fixtures, partial/oversized/unacknowledged responses, and prior-boot terminal identities. Software checks are not hardware acceptance.
+
+`scripts/package_artifacts.py` creates ignored `artifacts/` binaries and checked-in `BUILD-MANIFEST.json` with board, exact bytes and SHA-256. Images must fit the existing 1,966,080-byte OTA slot. Board-labelled bootloader/partition files are included for inspection; do not write those to an existing device without confirming its layout.
+
+## USB provisioning and rollback
+
+1. Connect **one** controller over USB. Identify its actual ESP32-C3/ESP32-S3 chip and port read-only; do not infer board type from appearance.
+2. Record current firmware, board, device ID, printer settings and broker URL. Make an encrypted private flash/NVS backup if recovery requires it. Never commit device secrets or flash dumps.
+3. Confirm application offset and compatible partitions. Only after explicit provisioning authorization, write the matching image using explicit environment and port. Do not erase all flash, change settings or factory-reset.
+4. In the existing portal change only the cloud URI to `https://post-fax.vercel.app`. The operator must allowlist the exact device ID. Confirm NTP, verified TLS, authenticated state and a fresh account claim.
+5. Test the first printer completely before provisioning the second. Inspect serial status with `state`; do not publish private device details.
+
+Rollback: restore the matching original application without erasing NVS, then restore the recorded MQTT URI through the portal: old firmware cannot understand HTTPS in the retained `mqtt_url` setting. Rollback targets the preserved local MQTT service and is not proof of secure production operation. Do not attempt unverified OTA bootstrap from the original empty-CA image.
+
+## Required physical observations
+
+Still open: actual boards/wiring; NVS preservation after USB update; real HTTPS acceptance and wrong-CA/wrong-hostname/time rejection; simultaneous networking/button/printing and heap headroom on both MCUs; claims and both-direction output on separate networks; paper-out/CTS/partial-download/reconnect/reboot recovery; total 3900-row paper consumption including two feeds; and the 48-hour PC-off pilot and quota measurements. Do not call the full pilot live before these pass.
+
+The preserved `docs/cloud-protocol.md` is the legacy command/event payload reference. Delivery/session/retry behavior follows the parent HTTPS contract.

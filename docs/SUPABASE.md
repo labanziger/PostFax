@@ -1,53 +1,44 @@
-# Supabase PostgreSQL voor PostFax
+# Supabase voor PostFax
 
-Het gekozen project is [de PostFax Supabase-database](https://supabase.com/dashboard/project/iyvjxfqpyhscifuhruqt). De project-API is `https://iyvjxfqpyhscifuhruqt.supabase.co`.
+Project [iyvjxfqpyhscifuhruqt](https://supabase.com/dashboard/project/iyvjxfqpyhscifuhruqt), API https://iyvjxfqpyhscifuhruqt.supabase.co. PostgreSQL bewaart accounts, sessies, vriendschappen, devices, commando's, printqueues en herstelstatus. Storage bewaart privé-renders, previews en firmware. Browsertoegang loopt via PostFax-autorisatie, sessies en CSRF.
 
-PostFax praat vanuit de permanente backend rechtstreeks PostgreSQL met de Supabase Session pooler. Accounts, sessies, vriendschappen en printerqueues gebruiken de bestaande relationele database en autorisatie in PostFax. Er is geen Supabase API-key nodig voor deze verbinding.
+## PostgreSQL
 
-## Backendconfiguratie
-
-Kopieer **Connect → Direct → Session pooler → URI** uit het dashboard en stel op de backend in:
+Gebruik Connect → Session pooler, poort 5432, in de genegeerde .env en Vercel-productieconfiguratie:
 
 ```dotenv
 DATABASE_URL=postgresql://postgres.iyvjxfqpyhscifuhruqt:YOUR_PERCENT_ENCODED_PASSWORD@aws-0-eu-west-1.pooler.supabase.com:5432/postgres
 DATABASE_SCHEMA=postfax
 ```
 
-Gebruik het echte databasewachtwoord uit je eigen geheime configuratie. De `.env` is uitgesloten van Git. Passwords met speciale tekens moeten percent-encoded zijn in de URI.
+Als alternatief bouwt PostFax de URI uit SUPABASE_PROJECT_REF, SUPABASE_DB_HOST en SUPABASE_DB_PASSWORD; een expliciete DATABASE_URL heeft voorrang. Een HTTPS-project-URL of API-key vervangt het PostgreSQL-wachtwoord niet.
 
-Als alternatief voor `DATABASE_URL` ondersteunt de backend deze variabelen en encodeert het wachtwoord zelf:
+`npm run db:check` controleert zonder credentials te tonen of gegevens te wijzigen. Maak eerst een backup met `npm run db:backup`. `npm run db:init` past basisschema en ontbrekende src/migrations-bestanden transactioneel toe, met migratieledger en advisory lock. Vercel cold starts migreren niets en doen geen startup-recovery. Bestaande PGlite-accounts en berichten worden niet gemigreerd.
+
+Het schema postfax staat los van de exposed Data API-schemas. anon en authenticated mogen geen schema-USAGE/tabelrechten hebben. Supabase staat public hier niet toe als applicatieschema. PostgreSQL verifieert CA en hostname met [infra/supabase-root.crt](../infra/supabase-root.crt). Verificatie wordt nooit uitgezet om fouten te omzeilen. Elke warme Vercel-instance gebruikt maximaal één verbinding en stelt eerst search_path in. Transaction pooler op 6543 wordt geweigerd.
+
+## Private Storage
 
 ```dotenv
-SUPABASE_PROJECT_REF=iyvjxfqpyhscifuhruqt
-SUPABASE_DB_HOST=aws-0-eu-west-1.pooler.supabase.com
-SUPABASE_DB_PASSWORD=YOUR_DATABASE_PASSWORD
-DATABASE_SCHEMA=postfax
+SUPABASE_URL=https://iyvjxfqpyhscifuhruqt.supabase.co
+SUPABASE_SECRET_KEY=YOUR_SERVER_ONLY_SECRET_KEY
+SUPABASE_STORAGE_BUCKET=postfax-private
 ```
 
-Een expliciete `DATABASE_URL` heeft voorrang. Voor Docker Compose gebruik je de eerste variant (`DATABASE_URL`): de appcontainer ontvangt deze URI en de schemainstelling vanuit Compose. De ongebruikte meegeleverde PostgreSQL-container kan blijven bestaan; zijn data wordt niet gewijzigd of naar Supabase gemigreerd.
+De aangemaakte bucket is privé, met een objectlimiet van 4.000.000 bytes. De moderne secret key is uitsluitend op de server beschikbaar. `npm run cloud:setup` maakt/verifieert de bucket en schrijft genegeerde deploymentconfiguratie. Herhaal deze initiële configuratie niet blind na fysieke enrollment.
 
-## Verbinding en tabellen controleren
+De adapter behoudt byte-exacte .bin-renders, bijbehorende PNG en firmwareobjecten. Geen openbare objectlinks. PostFax controleert preview-ownership en expirerbare downloadtokens bij elke aanvraag. Na voltooiing of bewust weggooien wordt downloadtoegang direct ingetrokken. Verwijdering wordt onmiddellijk geprobeerd; mislukte deletes blijven duurzaam staan voor onderhoud. Oude losse renderuploads worden na een uur opgeruimd.
 
-```powershell
-npm.cmd run db:check
-npm.cmd run db:init
-npm.cmd run db:check
-```
+## Onderhoud
 
-- `db:check` toont alleen verbinding, TLS-verificatie, het schema en eventuele toegang van Supabase-browserrollen. Er worden geen gebruikers- of printergegevens aangemaakt.
-- `db:init` maakt 17 PostFax-tabellen en hun indexes aan, in één transactie in het eigen schema. Het commando en de normale backendstart zijn idempotent.
-- Bestaande accounts en post in de lokale PGlite-database worden niet automatisch overgezet. Supabase begint met lege PostFax-tabellen.
+`npm run cloud:scheduler` installeert pg_cron, pg_net, Vault en [infra/supabase-cron.sql](../infra/supabase-cron.sql). Alleen het eigen schema en twee eigen cronjobs worden beheerd. URL en WORKER_SECRET staan in Supabase Vault.
 
-## TLS en schema
+Elke 15 seconden controleert PostgreSQL of onderhoud nodig is: deletes, verlopen jobs/renders, stale devices of een laatste run ouder dan 15 minuten. Alleen dan volgt een geauthenticeerd HTTPS-verzoek naar /api/internal/maintenance. De server gebruikt een lease tegen overlap. Timeouts worden onzeker; ze geven nooit nieuwe printautorisatie. Alleen schedulerlogs van deze applicatie worden na 24 uur gepruned.
 
-Supabase-verbindingen gebruiken automatisch `sslmode=verify-full` met het publieke Supabase-rootcertificaat uit [infra/supabase-root.crt](../infra/supabase-root.crt). Een andere CA kan via `DATABASE_SSL_ROOT_CERT=/path/to/root.crt` of een expliciete `sslrootcert`-URIparameter worden opgegeven. Certificaatcontrole wordt niet uitgezet om verbindingsfouten te omzeilen.
+## Backup en herstelcontrole
 
-De standaard is het eigen schema `postfax`. Het schema hoort niet bij de exposed schemas van de Supabase Data API. Verleen `anon` en `authenticated` geen schema-USAGE of rechtstreekse tabelrechten; alle browserverzoeken lopen via de bestaande PostFax-API. De huidige implementatie staat `public` niet toe als PostFax-schema op Supabase.
+`npm run db:backup` maakt een AES-256-GCM-versleuteld, gecomprimeerd archief van eigen tabellen en actieve privéobjecten. Het ontsleutelt de snapshot en controleert tabelherstel in een tijdelijke schema-transactie die wordt teruggedraaid; objectdigests worden vergeleken. Archief en sleutel staan onder genegeerd data/backups/. Bewaar restore-key.bin afzonderlijk en privé; zonder die sleutel is herstel onmogelijk.
 
-Gebruik Direct connection of Session pooler op 5432. Elke gepoolde verbinding krijgt het juiste `search_path` voordat deze beschikbaar wordt. Transaction pooler op 6543 is niet geschikt voor deze sessie-instelling en wordt geweigerd. De permanente backend beheert één pool van maximaal acht verbindingen met een connectietimeout van tien seconden.
+Het commando bewaart maximaal zeven dagen aan zelfgemaakte archieven wanneer het draait. Er is geen automatische lokale backup wanneer de pc uitstaat. De softwarecontrole bewijst geen volledige disaster-recoveryoefening met echte pilotinhoud; leg die vóór lancering apart vast. Herstel nooit over actieve queues zonder onderhoudsvenster en bewuste afhandeling van onzekere prints.
 
-## Verhouding tot Vercel
-
-Deze databaseverbinding hoort op de permanente PostFax-backend. De Vercel-gateway gebruikt alleen `POSTFAX_BACKEND_URL`. Supabase levert hier PostgreSQL; de MQTT-broker, renderer, bestandsopslag en worker draaien nog steeds op de permanente backend. Het aansluiten van de database maakt nog geen publiek bereikbare backend-URL aan.
-
-Officiële bronnen: [Supabase PostgreSQL-verbindingen](https://supabase.com/docs/guides/database/connecting-to-postgres), [SSL](https://supabase.com/docs/guides/platform/ssl-enforcement).
+Officiële bronnen: [PostgreSQL-verbindingen](https://supabase.com/docs/guides/database/connecting-to-postgres), [SSL](https://supabase.com/docs/guides/platform/ssl-enforcement), [Cron](https://supabase.com/docs/guides/cron).
