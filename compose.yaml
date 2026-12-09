@@ -33,7 +33,9 @@ services:
       MQTT_PORT: ${MQTT_PORT:-1883}
       MQTT_URL: ${MQTT_URL:-mqtt://127.0.0.1:1883}
       DATA_DIR: /app/data
-      DATABASE_URL: postgres://postfax:${POSTGRES_PASSWORD:-postfax-local-only}@postgres:5432/postfax
+      DATABASE_URL: ${DATABASE_URL:-postgres://postfax:${POSTGRES_PASSWORD:-postfax-local-only}@postgres:5432/postfax}
+      DATABASE_SCHEMA: ${DATABASE_SCHEMA:-}
+      DATABASE_SSL_ROOT_CERT: ${DATABASE_SSL_ROOT_CERT:-}
       ADMIN_USERNAMES: ${ADMIN_USERNAMES:-}
       SESSION_SECRET: ${SESSION_SECRET:-}
       DOWNLOAD_SECRET: ${DOWNLOAD_SECRET:-}

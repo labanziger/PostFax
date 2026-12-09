@@ -23,6 +23,7 @@ Alleen `POSTFAX_BACKEND_URL` hoort bij de gateway. Databasecredentials, session/
 ## Permanente backend
 
 1. Draai de bestaande `src/server.js`-service op een permanente server met persistente opslag, PostgreSQL en een MQTT TLS-listener. De meegeleverde Docker Compose-route is het startpunt.
+   Voor de gekozen Supabase-database: gebruik de backendconfiguratie in [SUPABASE.md](SUPABASE.md).
 2. Geef de backend een publiek bereikbaar HTTPS-adres; dit wordt `POSTFAX_BACKEND_URL` op Vercel.
 3. Zet **op de backend** `PUBLIC_URL` op de definitieve HTTPS-origin van de Vercel-website. De backend gebruikt dit voor CSRF-origincontrole en ondertekende bitmap/firmwaredownloads.
 4. Zet **op de backend** `MQTT_PUBLIC_URL` expliciet op de werkelijke publieke `mqtts://`-broker-URL. De broker staat niet op Vercel. Zorg dat printers het certificaat daadwerkelijk vertrouwen.

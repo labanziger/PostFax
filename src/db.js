@@ -3,6 +3,7 @@ import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import session from 'express-session';
+import { postgresSettings } from './database-config.js';
 
 const wrap = client => ({
   query: (sql, params = []) => client.query(sql, params),
@@ -10,13 +11,29 @@ const wrap = client => ({
   one: async (sql, params = []) => (await client.query(sql, params)).rows[0],
 });
 export async function openDatabase(config) {
-  const pool = config.databaseUrl ? new pg.Pool({ connectionString: config.databaseUrl, max: 8 }) : null;
+  const {schema, poolOptions} = postgresSettings(config);
+  const searchPath = `SET search_path TO "${schema}"`;
+  const pool = poolOptions ? new pg.Pool({...poolOptions, onConnect: client => client.query(searchPath)}) : null;
+  if (pool) pool.on('error', error => console.error('PostgreSQL-pool:', error.code || error.name));
   const embedded = pool ? null : await PGlite.create(config.memory ? 'memory://' : path.join(config.dataDir, 'postgres'));
   const client = pool || embedded;
   const sql = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
-  if (pool) await pool.query(sql); else await embedded.exec(sql);
+  const setup = schema === 'public' ? '' : `CREATE SCHEMA IF NOT EXISTS "${schema}";`;
+  try {
+    if (pool) {
+      const connection = await pool.connect();
+      try {
+        await connection.query('BEGIN');
+        await connection.query('SELECT pg_advisory_xact_lock(7182300)');
+        await connection.query(`${setup}\n${sql}`);
+        await connection.query('COMMIT');
+      } catch (error) { await connection.query('ROLLBACK'); throw error; }
+      finally { connection.release(); }
+    } else await embedded.exec(`${setup}\n${searchPath};\n${sql}`);
+  } catch (error) { if (pool) await pool.end(); else await embedded.close(); throw error; }
   let chain = Promise.resolve();
   const db = {
+    schema,
     ...wrap(client),
     tx(fn) {
       const work = async () => {

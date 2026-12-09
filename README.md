@@ -55,6 +55,19 @@ docker compose logs -f app
 
 Dit gebruikt een echte PostgreSQL-server en persistente volumes. Standaard staan gepubliceerde poorten alleen op loopback. Voor fysieke LAN-tests stel je `BIND_ADDRESS` op het LAN-adres in. Docker is in de huidige ontwikkelomgeving niet geïnstalleerd; de Compose-configuratie is geleverd maar de containerbuild is hier niet uitgevoerd. De Node/PGlite-route is wel end-to-end getest.
 
+## Supabase PostgreSQL
+
+De permanente backend ondersteunt Supabase via de PostgreSQL **Session pooler** op poort 5432. Zet de URI uit het Supabase Connect-paneel in de genegeerde lokale `.env` als `DATABASE_URL`. Een HTTPS-project-URL of API-key is daarvoor niet voldoende. Zie [SUPABASE.md](docs/SUPABASE.md).
+
+Supabase gebruikt standaard het eigen schema `postfax` en een TLS-verbinding met certificaat- en hostnamecontrole. Het publieke Supabase-rootcertificaat is meegeleverd in `infra/supabase-root.crt`.
+
+```powershell
+npm.cmd run db:check
+npm.cmd run db:init
+```
+
+`db:check` controleert alleen de verbinding en schematoegang, zonder credentials te tonen of gegevens te wijzigen. `db:init` maakt de tabellen idempotent aan. Bestaande lokale PGlite-data wordt niet automatisch naar Supabase gekopieerd. Docker Compose gebruikt een expliciete `DATABASE_URL` uit `.env` als deze is ingesteld; anders blijft de meegeleverde lokale PostgreSQL-service de standaard.
+
 ## Website op Vercel
 
 Vercel gebruikt `app.js` als Express-entrypoint. De bestaande permanente app, database, MQTT-broker en worker blijven op een aparte server draaien via `npm start` of Docker Compose. Die processen starten niet binnen een Vercel Function.

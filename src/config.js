@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { secret } from './security.js';
+import { databaseConfigFromEnv } from './database-config.js';
 
 export function productionProblems(c) {
   const errors = [];
@@ -32,7 +33,7 @@ export async function loadConfig(overrides = {}) {
     mqttHost: env.MQTT_HOST || '127.0.0.1', mqttPort: Number(env.MQTT_PORT || 1883),
     mqttUrl: env.MQTT_URL || 'mqtt://127.0.0.1:1883',
     tlsCert: env.MQTT_TLS_CERT, tlsKey: env.MQTT_TLS_KEY,
-    databaseUrl: env.DATABASE_URL,
+    ...databaseConfigFromEnv(env),
     sessionSecret: env.SESSION_SECRET || local.session,
     downloadSecret: env.DOWNLOAD_SECRET || local.download,
     workerSecret: env.WORKER_SECRET || local.worker,
