@@ -1,0 +1,11 @@
+{$POSTFAX_DOMAIN} {
+  @deviceFiles path /files/* /firmware/*
+  handle @deviceFiles {
+    # ESP32 HTTP/1.0 clients expect identity encoding and a fixed Content-Length.
+    reverse_proxy app:3100
+  }
+  handle {
+    encode gzip
+    reverse_proxy app:3100
+  }
+}

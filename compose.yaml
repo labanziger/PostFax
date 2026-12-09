@@ -1,0 +1,78 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: postfax
+      POSTGRES_USER: postfax
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postfax-local-only}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postfax -d postfax"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  app:
+    build: .
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:3100:3100"
+      - "${BIND_ADDRESS:-127.0.0.1}:${MQTT_PORT:-1883}:${MQTT_PORT:-1883}"
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      HOST: 0.0.0.0
+      PORT: 3100
+      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:3100}
+      MQTT_HOST: 0.0.0.0
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_URL: ${MQTT_URL:-mqtt://127.0.0.1:1883}
+      DATA_DIR: /app/data
+      DATABASE_URL: postgres://postfax:${POSTGRES_PASSWORD:-postfax-local-only}@postgres:5432/postfax
+      ADMIN_USERNAMES: ${ADMIN_USERNAMES:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      DOWNLOAD_SECRET: ${DOWNLOAD_SECRET:-}
+      WORKER_SECRET: ${WORKER_SECRET:-}
+      ALLOW_ENROLLMENT: ${ALLOW_ENROLLMENT:-true}
+      ENROLLMENT_ALLOWLIST: ${ENROLLMENT_ALLOWLIST:-}
+      ENABLE_SIMULATOR: ${ENABLE_SIMULATOR:-false}
+      DAILY_MESSAGE_LIMIT: ${DAILY_MESSAGE_LIMIT:-30}
+      DAILY_PAPER_MM: ${DAILY_PAPER_MM:-10000}
+      FIRMWARE_CONTRACT_VERIFIED: ${FIRMWARE_CONTRACT_VERIFIED:-false}
+      DEVICE_TLS_VERIFIED: ${DEVICE_TLS_VERIFIED:-false}
+      HTTPS_TLS_VERIFIED: ${HTTPS_TLS_VERIFIED:-false}
+      INVALID_CERT_REJECTION_VERIFIED: ${INVALID_CERT_REJECTION_VERIFIED:-false}
+      HOSTNAME_TIME_VERIFIED: ${HOSTNAME_TIME_VERIFIED:-false}
+      TLS_TEST_EVIDENCE: ${TLS_TEST_EVIDENCE:-}
+      MQTT_TLS_CERT: ${MQTT_TLS_CERT:-}
+      MQTT_TLS_KEY: ${MQTT_TLS_KEY:-}
+    volumes:
+      - files:/app/data
+      - ./certs:/certs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  caddy:
+    image: caddy:2-alpine
+    profiles: [production]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      POSTFAX_DOMAIN: ${POSTFAX_DOMAIN:-localhost}
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on: [app]
+volumes:
+  postgres:
+  files:
+  caddy:

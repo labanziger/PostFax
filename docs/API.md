@@ -1,0 +1,92 @@
+# PostFax API v1
+
+Alle payloads zijn JSON. Fouten: `{ "error": "Nederlandse uitleg" }`. 400 invoer/ongeldige code, 401 login, 403 bevoegdheid/CSRF, 404 afgeschermde resource, 409 toestandconflict, 429 limiet. Bij mutaties: `Content-Type: application/json`, sessiecookie en `X-CSRF-Token`. Browser-origin moet de geconfigureerde publieke origin zijn; development accepteert daarnaast localhost/127.0.0.1 op dezelfde poort. Geen browser-MQTT of algemene persoonlijke remote-print-API.
+
+## Sessies en accounts
+
+| Methode / pad | Body → resultaat |
+|---|---|
+| GET `/health` | databasecontrole en MQTT-workerstatus, 503 bij onbeschikbaar |
+| GET `/api/session` | `{user,csrf,admin,simulator,profile}`; zet CSRF en sessiecookie |
+| POST `/api/auth/register` | `{username,password,display_name}` → 201 `{user,csrf}`; naam `[a-z0-9_]{3,24}`, wachtwoord 12–128 tekens |
+| POST `/api/auth/login` | `{username,password}` → nieuwe sessie en CSRF |
+| POST `/api/auth/logout` | `{}` → sessie vernietigd |
+| PATCH `/api/me` | `{display_name,bio,discoverable,avatar?}` → publiek eigen profiel; avatar data:image/png/jpeg/webp; null verwijdert |
+| POST `/api/me/password` | `{current,password}` → wisselt wachtwoord en beëindigt andere sessies |
+| GET `/api/notifications` | laatste 20 inhoudsvrije meldingen |
+| POST `/api/notifications/seen` | `{}` → markeert eigen meldingen gezien |
+
+Publiek profiel: `{id,username,display_name,bio,avatar,discoverable}`. Password-hash, credentials en netwerkinformatie ontbreken altijd. Alle gebruikersroutes hieronder vereisen login.
+
+## Adresboek
+
+| Methode / pad | Werking |
+|---|---|
+| GET `/api/users?q=naam` | maximaal 40 ontdekbare profielen, relatie/requester/blocked_by voor huidig account |
+| GET `/api/friends` | relaties met profiel en `has_printer`, geen device-ID of netwerkdata |
+| POST `/api/friends/{userUUID}/{action}` | `{}`; action: request, accept, decline, cancel, remove, block, unblock |
+
+Alleen de ontvanger accepteert/declinet een pending verzoek. Alleen de requester trekt het in. Alleen de blokkerende partij heft een blokkade op. Accepted geldt bidirectioneel. Concurrente wijzigingen en duplicaten worden transactioneel afgehandeld.
+
+## Apparaten en post
+
+| Methode / pad | Body / werking |
+|---|---|
+| GET `/api/devices` | alleen eigen apparaten; status, fw, board, pending-count en inhoudsvrije queue |
+| POST `/api/devices/claim` | `{code}`; tijdelijke code, case-insensitive, spaties/streepjes genegeerd; atomair eenmalig |
+| POST `/api/devices/{deviceID}/action` | `{action,confirm?}`; identify, ping, get_state, open_portal, reboot, reset_credentials, remove |
+| POST `/api/renders` | `{blocks:[...]}` → 201 `{id,height,digest,estimated_mm,preview_url}` |
+| GET `/api/renders/{UUID}/preview` | alleen eigen nog niet verzonden actieve render, exacte PNG uit packed raster |
+| POST `/api/messages` | `{recipient_id:userUUID,render_id:UUID}` → 201 `{id,state:"pending"}`; geen printcommando |
+| GET `/api/dispatch` | maximaal 100 eigen verzendbevestigingen, geen inhoud/preview |
+| POST `/api/messages/{UUID}/resolve` | `{action,accept_risk?}`; discard, retry, printed; alleen ontvanger |
+
+`open_portal`, `reboot`, `reset_credentials`, `remove` vereisen `confirm:true`. Reset behoudt eigendom en opent 10 minuten credential-herregistratie. Remove weigert bij onopgeloste post; normale gebruikers kunnen nooit een onbekend MAC-ID op zichzelf registreren. Discard weigert bij reeds verstuurde/onzekere prints. Retry bij onzeker vereist `accept_risk:true`, houdt het bericht pending en vereist een nieuwe fysieke druk. Printed is een handmatige fysieke controle en wordt **geen** device-reported bevestiging.
+
+Tekstblok:
+
+```json
+{"type":"text","text":"Lieve Zoë,\nEen brief uit België.","size":24,"align":"left","font":"sans"}
+```
+
+size: 20/24/32/40; align: left/center/right; font: sans/mono. Maximaal 6000 tekens per blok. Maximaal 16 blokken.
+
+Beeldblok:
+
+```json
+{"type":"image","data":"data:image/jpeg;base64,...","height":420,"brightness":15,"contrast":1.1,"crop":{"x":0.1,"y":0.1,"width":0.8,"height":0.8}}
+```
+
+PNG/JPEG/WebP, maximaal 4 MB, maximaal 16 miljoen decodepixels. Crop is genormaliseerd 0–1 en moet geheel binnen de afbeelding liggen. Server corrigeert oriëntatie, schaalt/dithert en weigert een totale rasterhoogte boven het centrale profiel. Client mag nooit tekst/QR apart naar de firmware sturen.
+
+## Bestanden
+
+`GET /files/{renderUUID}.bin?e={expiryMs}&s={HMAC}` is alleen beschikbaar tijdens een daadwerkelijk verstuurde of nog onopgeloste print. Link wordt op dispatch aangemaakt, standaard 30 minuten geldig. Geen cookies/custom headers nodig. HTTP 200, raw bytes, exact Content-Length, geen redirects, compressie of chunking. Deletion-intent trekt de link onmiddellijk in; de bytes worden daarna herhaalbaar verwijderd. `GET /firmware/{releaseUUID}.bin?...` gebruikt afzonderlijke signature-resourcebinding.
+
+## Beheer
+
+Alleen accounts die expliciet in `ADMIN_USERNAMES` staan.
+
+| Methode / pad | Body / werking |
+|---|---|
+| GET `/api/admin` | devices, jobs, inhoudsvrije commandstatussen, audit, releases, ota, productie-gates |
+| POST `/api/admin/devices/{ID}/config` | bestaande firmwarevelden + `confirm:true`; strikt gevalideerd |
+| POST `/api/admin/devices/{ID}/test-print` | `{height:96,confirm:true}` of `{height:3900,confirm:true}`; uitsluitend vaste diagnostische rasterbon, twee feedregels |
+| POST `/api/admin/releases` | `{board,version,binary:base64}` → release met echte SHA-256 en bestandsgrootte |
+| POST `/api/admin/ota` | `{device_id,release_id,confirm:true}`; boardmatching, printervrijheid, aparte bevestiging en productie-TLS vereist |
+
+Config ondersteunt name (max32), led_max (0–255), printer_baud (1200–921600), heat.enabled/dots/time/interval, button_normally_closed en low_tx_power. Geen Wi-Fi/brokerwijziging via cloud. OTA-routes installeren nooit automatisch updates en kunnen niet door gewone gebruikers aangeroepen worden.
+
+## Development-only simulator
+
+Login, developmentmodus én loopback-bronadres vereist. Browser krijgt nooit simulatorcredentials.
+
+| Methode / pad | Werking |
+|---|---|
+| GET `/api/dev/sim` | eigen aangemaakte simulators |
+| POST `/api/dev/sim` | `{name}` → nieuwe willekeurige Slip-ID, echte MQTT-verbinding |
+| GET `/api/dev/sim/{ID}` | eigen simulatormetadata en tijdelijke fysieke uitvoerlinks |
+| POST `/api/dev/sim/{ID}/control` | `{action}`: short, double, long, offline, online, paper_ok, paper_out, paper_unknown, lose_terminal, partial_download, printer_busy, reboot, normal_speed, fast_speed |
+| GET `/api/dev/sim/{ID}/paper/{jobUUID}` | PNG van de tijdelijke gesimuleerde fysieke papieruitvoer |
+
+Short/double verstuurt het bestaande MQTT-button-event; geen directe wachtrijmutatie via simulator-API. Claimbonscan gebeurt uit de daadwerkelijk gedownloade rasterbytes. Laatste acht succesvolle job-IDs worden bewaard, precies als de actuele firmware.

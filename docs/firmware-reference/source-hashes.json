@@ -1,0 +1,186 @@
+[
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\platformio.ini",
+    "Hash": "D5AE05E423FF8F59481DDDE7C6C3B862273DF04847C512B0CC520FC94E174BE2"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\README.md",
+    "Hash": "669512A97A2831CE34CBCDADFD80D699EF72FA33B4337E4D5C5EAF8534110280"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\ArduinoJson\\ArduinoJson.h",
+    "Hash": "36A2D008F2C3E5D6FFF13777C89969AF74A7382C6FD29A5110D2A5572D79BF49"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\ArduinoJson\\README.md",
+    "Hash": "2D6C61D33A61958670206155B0BB8812187A6630EFFBE61DB67A4094E631B7CC"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\ArduinoJson\\src\\ArduinoJson.h",
+    "Hash": "15EE2506EC7B940D7F6E244D18BB8E78EA129FC330877BD08FF75C19CEC98177"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\README.md",
+    "Hash": "A19C027CB1F7319648CE5E15A2F7B277588AA5F8706BD5C23E23D9101CCAEBD8"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\strings_en.h",
+    "Hash": "F830D15F81DF0FCB440A4820080D47C4702D7144838AAD2DF2D7685683FC104A"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\WiFiManager.cpp",
+    "Hash": "3FB3976DE89308359A90E8896A6C0BCF00E843AD59AE900A6B8463FD958F8A52"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\WiFiManager.h",
+    "Hash": "504BCA6AED98C889A9FDAC9C64CBC83E7E117F67B3E46DE868432EA6BA967F80"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\wm_consts_en.h",
+    "Hash": "A1A206E5B7316E079A86EA2964D28FC8895BEF5F33F108EE9FB3AA68D30E1C73"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\wm_strings_en.h",
+    "Hash": "0D55DD53DCEC222C88D0E6B1591F517DDE1DE196769C14DEF91515854D25C637"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\wm_strings_es.h",
+    "Hash": "3A61045E735C165DD481492AA9B6FEC0633780F0453E74D5BA8244276FEAD8F0"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\.github\\CONTRIBUTING.md",
+    "Hash": "9D50C273099802A2BFEC2486478A3ADF2DA05F6186C11C6F32F6174AFB5145D1"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\c3\\WiFiManager\\.github\\ISSUE_TEMPLATE.md",
+    "Hash": "67F05F53D6638A6296AD45C4565FA81A86C9F03DD6AB1E613A334F63746F9871"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\ArduinoJson\\ArduinoJson.h",
+    "Hash": "36A2D008F2C3E5D6FFF13777C89969AF74A7382C6FD29A5110D2A5572D79BF49"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\ArduinoJson\\README.md",
+    "Hash": "2D6C61D33A61958670206155B0BB8812187A6630EFFBE61DB67A4094E631B7CC"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\ArduinoJson\\src\\ArduinoJson.h",
+    "Hash": "15EE2506EC7B940D7F6E244D18BB8E78EA129FC330877BD08FF75C19CEC98177"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\README.md",
+    "Hash": "A19C027CB1F7319648CE5E15A2F7B277588AA5F8706BD5C23E23D9101CCAEBD8"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\strings_en.h",
+    "Hash": "F830D15F81DF0FCB440A4820080D47C4702D7144838AAD2DF2D7685683FC104A"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\WiFiManager.cpp",
+    "Hash": "3FB3976DE89308359A90E8896A6C0BCF00E843AD59AE900A6B8463FD958F8A52"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\WiFiManager.h",
+    "Hash": "504BCA6AED98C889A9FDAC9C64CBC83E7E117F67B3E46DE868432EA6BA967F80"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\wm_consts_en.h",
+    "Hash": "A1A206E5B7316E079A86EA2964D28FC8895BEF5F33F108EE9FB3AA68D30E1C73"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\wm_strings_en.h",
+    "Hash": "0D55DD53DCEC222C88D0E6B1591F517DDE1DE196769C14DEF91515854D25C637"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\wm_strings_es.h",
+    "Hash": "3A61045E735C165DD481492AA9B6FEC0633780F0453E74D5BA8244276FEAD8F0"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\.github\\CONTRIBUTING.md",
+    "Hash": "9D50C273099802A2BFEC2486478A3ADF2DA05F6186C11C6F32F6174AFB5145D1"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\.pio\\libdeps\\s3\\WiFiManager\\.github\\ISSUE_TEMPLATE.md",
+    "Hash": "67F05F53D6638A6296AD45C4565FA81A86C9F03DD6AB1E613A334F63746F9871"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\certs\\ca.pem",
+    "Hash": "71CFE38A919A11A7FDE546ABEF87F5A054898ED2323CAECC5E0E4D6D35CBD796"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\docs\\cloud-protocol.md",
+    "Hash": "F94A31DA8C9AA8C4F03304FC60B41CF58A19027D66B358DDEA0683D059BD4A25"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\include\\slip_config.h",
+    "Hash": "91719FDF788AB47CCC01B1821DA5DF02DA50C7681D84DDBB4B2376981FB74C43"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\button.cpp",
+    "Hash": "C7B097AC901FFB8447141A62F7D0118B704D2C6DAD9BA17BFFDA8F848BB64762"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\button.h",
+    "Hash": "EFEC45016207D83E981B62AD6A2912B780E4E341EB463C850A53CFCE71B03133"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\cloud.cpp",
+    "Hash": "614F5E37479AE247F8D4A3FC93C004E216E413ED67D71741ACA6636F5BD6173C"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\cloud.h",
+    "Hash": "792D607473790A18FB4AAC57E93338E8DE4807B6DC1020E6E244772D3FAE55D1"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\led.cpp",
+    "Hash": "5F3F11E79B3A3B15D74F0BD401C250891B154A729419AFC9DCFCF563756E04F8"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\led.h",
+    "Hash": "7D5A41981B1BEE6606793E05532F520D56405A3E2785605C3162F139CE96E23A"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\main.cpp",
+    "Hash": "5D3D6CE54B73CB6130C59BF6FFBEE9E2617B72A06FFC237FC0AB30814B408ACD"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\net.cpp",
+    "Hash": "A854F4BD829273E03458E10F21E8A0C6BE57E93A5608CFF4113142E36852F42A"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\net.h",
+    "Hash": "4AD3A43857ABF17F7A1E0BEC40F4E6B71A8D1B6134BD81B6CC801CA5B1E2991A"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\ota.cpp",
+    "Hash": "763581C213A90175D60C37262C6E4FEC46D160A539124C5A3D4B9F4473ADC133"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\ota.h",
+    "Hash": "AD347DA859CC49624B965728ED66504B0EB908B32106FCF217621443E923A1F0"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\printer.cpp",
+    "Hash": "6ED367B781F7A256B16F3D48A1BE86BC4970279F89F3EF9242211C25784D8708"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\printer.h",
+    "Hash": "B8D0A9D0307ADE3EC94D147892A57861CF3506033446136657D0AA2837461FC7"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\settings.cpp",
+    "Hash": "5F0312CF122DC323BD87C13CFFF7E29A50674FA4E228B2308B99E1A799FFE47B"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\settings.h",
+    "Hash": "7E34839C6872D98A2DA0C5DCA8749241D6D0EAB9A99E7DE47402B093965C991B"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\tls.cpp",
+    "Hash": "B0A866D176D4F9E8F982061D81E6C6D1A250A3BEB1CF38FBD6143C45AE05993C"
+  },
+  {
+    "Path": "C:\\Users\\laban\\Downloads\\printer\\printer\\src\\tls.h",
+    "Hash": "EB7D79F3B0979A33FC8444F95DAFE88A676CB4E83DFF54347ECCCDC9229897F4"
+  }
+]

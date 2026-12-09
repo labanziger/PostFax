@@ -1,0 +1,37 @@
+{
+  "name": "postfax",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "dev": "node --watch --env-file-if-exists=.env src/server.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "test:unit": "node --test test/raster.test.js test/security.test.js",
+    "test:integration": "node --test --test-concurrency=1 test/integration.test.js",
+    "simulate": "node --env-file-if-exists=.env src/simulator-cli.js",
+    "doctor": "node --env-file-if-exists=.env scripts/doctor.js",
+    "check": "node scripts/check.js"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.15",
+    "@fontsource/anton": "^5.3.0",
+    "@napi-rs/canvas": "^0.1.80",
+    "aedes": "0.51.3",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.2.1",
+    "express-session": "^1.18.2",
+    "helmet": "^8.1.0",
+    "jsqr": "^1.4.0",
+    "mqtt": "^5.14.1",
+    "passport": "^0.7.0",
+    "passport-local": "^1.0.0",
+    "pg": "^8.16.3",
+    "qrcode": "^1.5.4",
+    "sharp": "^0.34.5",
+    "zod": "^4.1.13"
+  }
+}
