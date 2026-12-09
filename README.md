@@ -6,7 +6,7 @@ Een werkende lokale full-stack MVP voor bestaande Slip v1-printers. Accounts, vr
 
 ## Direct starten op Windows
 
-Node.js 24 of hoger is vereist. Docker is niet nodig voor deze route.
+Node.js 24.x is vereist. Docker is niet nodig voor deze route.
 
 ```powershell
 cd 'C:\Users\laban\Gaming\Vibe Coding\PostFax'
@@ -54,6 +54,14 @@ docker compose logs -f app
 ```
 
 Dit gebruikt een echte PostgreSQL-server en persistente volumes. Standaard staan gepubliceerde poorten alleen op loopback. Voor fysieke LAN-tests stel je `BIND_ADDRESS` op het LAN-adres in. Docker is in de huidige ontwikkelomgeving niet geïnstalleerd; de Compose-configuratie is geleverd maar de containerbuild is hier niet uitgevoerd. De Node/PGlite-route is wel end-to-end getest.
+
+## Website op Vercel
+
+Vercel gebruikt `app.js` als Express-entrypoint. De bestaande permanente app, database, MQTT-broker en worker blijven op een aparte server draaien via `npm start` of Docker Compose. Die processen starten niet binnen een Vercel Function.
+
+Importeer de repository met preset **Express** (de UI kan dit als **Node** tonen), root `./`, installcommand `npm ci`, zonder buildcommand en zonder eigen outputdirectory. Node.js is vastgezet op 24.x. Zie [VERCEL.md](docs/VERCEL.md) voor de backendverbinding en controles.
+
+Zonder `POSTFAX_BACKEND_URL` kan de website worden gedeployd, maar geven API- en healthrequests expliciet HTTP 503. Accounts en printen werken pas als de permanente backend is ingericht en verbonden; een geslaagde websitebuild bewijst geen werkende printerservice.
 
 ## Beheer en kalibratie
 
