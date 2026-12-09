@@ -10,13 +10,15 @@ De lokale softwareketen is functioneel. **Het volledige fysieke MVP is pas behaa
 - **3/3 firmware-harnesstests geslaagd**. Beide echte C3/S3-crossbuilds geslaagd, 16 compile-asserties per target. Boardbestanden en hashes: firmware/BUILD-MANIFEST.json.
 - Live cloudverificatie: Secure/HttpOnly/SameSite-sessie, browser-CSRF, geweigerde onbekende device, onderhoudsauthenticatie, byte-exact private Storage met anonieme toegang geweigerd en probe verwijderd. Geen accounts of printerjobs gemaakt.
 - Versleutelde databasebackup en transactie-gebaseerde herstelcontrole uitgevoerd; echte pilotinhoud/volledig objectherstel nog apart oefenen.
-- Twee eenmalige uitnodigingen in genegeerd data/pilot-invites.txt. Geen accounts ingeschreven. Device-enrollment gesloten, geen apparaten toegelaten.
-- Originele firmware onveranderd; nieuwe HTTPS-firmware uitsluitend gebouwd, **niets geflasht of gereset**.
+- Twee eenmalige uitnodigingen in genegeerd data/pilot-invites.txt. De productie-allowlist bevat slip-f0f5bd6d5420 en slip-6055f929eca0; gecontroleerde enrollment is ingeschakeld.
+- Gebruiker meldt handmatige OTA-update van beide printers. De assistant heeft niets geflasht of gereset; originele firmwarebron blijft bewaard.
+- slip-f0f5bd6d5420 is via echte HTTPS-exchanges waargenomen met firmware 0.2.0, board lolin_s3_mini, printer idle en paper ok. Dit bewijst nog geen fysieke afdruk.
+- slip-6055f929eca0 blijft volgens de gebruiker geel/oranje knipperen na een herstart, ondanks gemeld correct API-adres en firmware. Nog geen succesvolle aanmelding waargenomen. USB-diagnose is uitgesteld op verzoek van de gebruiker.
 
 ### Open launchvoorwaarden
 
-1. Echte IDs en boards vaststellen, expliciete twee-device-allowlist instellen.
-2. Eerst één printer bewust via USB provisionen en volledig verifiëren, daarna de tweede. Bestaande instellingen en rollback bewaren.
+1. Tweede board en verbindingsfout via uitsluitend USB-diagnose vaststellen; de twee-device-allowlist is al ingesteld.
+2. De gemelde handmatige OTA-installaties en beide printers volledig verifiëren. Bestaande instellingen en rollback bewaren.
 3. Claims/vriendschap, tekst/foto beide richtingen, LED/short/double, stroomuitval/paper-out/CTS/onzeker herstel op twee internetverbindingen.
 4. Negatieve CA-/hostname-/tijdtests en betrouwbaar HTTPS op echte hardware.
 5. Maximale afdruk inclusief feeds meten tegen het 500mm-doel.
