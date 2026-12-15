@@ -3,7 +3,7 @@
   "framework": "express",
   "functions": {
     "app.js": {
-      "includeFiles": "{public/**,infra/supabase-root.crt}",
+      "includeFiles": "{public/**,infra/supabase-root.crt,src/schema.sql,src/migrations/**}",
       "maxDuration": 60
     }
   }

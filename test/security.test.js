@@ -25,5 +25,5 @@ test('Downloadhandtekening bindt bestand en vervaltijd',()=>{
 });
 test('Productieconfiguratie weigert plaintext en onbewezen TLS',()=>{
   const c={publicUrl:'http://example.test',mqttUrl:'mqtt://example.test',enableSimulator:true,allowEnrollment:true,enrollmentAllowlist:[],gates:{embeddedCa:false}};
-  const errors=productionProblems(c);assert.ok(errors.length>=8);assert.ok(errors.some(e=>e.includes('embeddedCa')));
+  const errors=productionProblems(c);assert.ok(errors.length>=5);assert.ok(errors.some(e=>e.includes('PUBLIC_URL')));assert.ok(errors.some(e=>e.includes('Simulator')));
 });

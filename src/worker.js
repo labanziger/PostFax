@@ -13,6 +13,7 @@ export async function startWorker(service,config) {
       if(!match || packet.payload.length>3900)return;
       let payload;try{payload=JSON.parse(packet.payload.toString());}catch{return;}
       await service.receive(match[1],match[2],payload,packet.retain);
+      await service.flushLogs();
     })().then(()=>{processing=false;callback();},e=>{processing=false;console.error('Protocolverwerking mislukt:',e.code||e.status||e.name);callback(e);});
   };
   client.on('error',e=>{if(!closing)console.error('MQTT-worker:',e.code||e.name);});
@@ -37,6 +38,7 @@ export async function startWorker(service,config) {
         }
       }
       if(Date.now()-lastCleanup>15000){lastCleanup=Date.now();await service.clean();}
+      await service.flushLogs();
     }catch(e){if(!closing)console.error('Wachtrijverwerking mislukt:',e.code||e.status||e.name);}
     finally{running=false;}
   };

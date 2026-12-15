@@ -3,12 +3,12 @@ import {validateBitmap} from './profile.js';
 
 // Test/operator harness only. No timer, background service or real printer commands.
 export class HttpsSlipSimulator {
-  constructor(base,{id,secret,board='lolin_c3_mini'}={}){this.base=base;this.id=id;this.secret=secret;this.board=board;this.boot=randomBytes(16).toString('hex');this.seq=0;this.started=Date.now();this.pending=[];this.printed=[];this.recent=new Set();this.paper='ok';this.led='off';}
-  state(){return {v:1,device_id:this.id,uptime_ms:Date.now()-this.started,printer:'idle',paper:this.paper,led:{effect:this.led},fw:'https-simulator-1',board:this.board};}
+  constructor(base,{id,secret,board='lolin_c3_mini'}={}){this.base=base;this.id=id;this.secret=secret;this.board=board;this.boot=randomBytes(16).toString('hex');this.seq=0;this.started=Date.now();this.pending=[];this.printed=[];this.recent=new Set();this.paper='ok';this.led='off';this.ledColor='#00CC66';this.logs=[];this.faults=[];}
+  state(){return {v:1,device_id:this.id,uptime_ms:Date.now()-this.started,printer:'idle',paper:this.paper,led:{effect:this.led,color:this.ledColor},fw:'https-simulator-1',board:this.board};}
   event(fields){const event={v:1,boot_id:this.boot,seq:++this.seq,uptime_ms:Date.now()-this.started,ts:Date.now(),...fields};this.pending.push(event);return event;}
   async session(){const response=await fetch(this.base+'/api/device/v1/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({v:1,device_id:this.id,secret:this.secret,boot_id:this.boot})});const data=await response.json();if(!response.ok)throw new Error(data.code||data.error);this.token=data.token;return data;}
   async exchange({requestId=randomBytes(16).toString('hex'),dropResponse=false}={}){
-    const body={v:1,boot_id:this.boot,request_id:requestId,state:this.state(),events:this.pending.slice(0,8)};
+    const body={v:1,boot_id:this.boot,request_id:requestId,state:this.state(),events:this.pending.slice(0,8),...(this.logs.length?{logs:this.logs.splice(0)}:{})};
     const response=await fetch(this.base+'/api/device/v1/exchange',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${this.token}`},body:JSON.stringify(body)});
     const data=await response.json();if(!response.ok)throw new Error(data.code||data.error);
     if(dropResponse)return data;
@@ -18,12 +18,15 @@ export class HttpsSlipSimulator {
   }
   async command(command){
     if(command.type==='print'){
+      const fault=this.faults?.shift();
       if(this.recent.has(command.job_id)){this.event({type:'ack',cmd_id:command.id,ok:true,note:'duplicate'});this.event({type:'job',job_id:command.job_id,status:'printed',duplicate:true});return;}
       const response=await fetch(command.bitmap.url);if(!response.ok)throw new Error('Bitmap unavailable');
       const bytes=Buffer.from(await response.arrayBuffer());validateBitmap(command.bitmap.width,command.bitmap.height,bytes);
       this.event({type:'ack',cmd_id:command.id,ok:true});this.event({type:'job',job_id:command.job_id,status:'printing'});
-      this.recent.add(command.job_id);this.printed.push({job_id:command.job_id,bytes,height:command.bitmap.height});this.event({type:'job',job_id:command.job_id,status:'printed'});
-    }else{if(command.type==='led'&&!command.duration_ms)this.led=command.effect;this.event({type:'ack',cmd_id:command.id,ok:true});}
+      if(fault==='fail'){this.event({type:'job',job_id:command.job_id,status:'failed',error:'printer_busy'});return;}
+      this.recent.add(command.job_id);
+      if(fault==='lose'){this.printed.push({job_id:command.job_id,bytes,height:command.bitmap.height});return;}this.printed.push({job_id:command.job_id,bytes,height:command.bitmap.height});this.event({type:'job',job_id:command.job_id,status:'printed'});
+    }else{if(command.type==='led'&&!command.duration_ms){this.led=command.effect;this.ledColor=command.color||this.ledColor;}this.event({type:'ack',cmd_id:command.id,ok:true});}
   }
   async settle(){for(let i=0;i<12;i++){const response=await this.exchange();if(!this.pending.length&&!response.commands.length)return;}throw new Error('Simulator did not settle');}
   async press(press='short'){this.event({type:'button',press,queued:false,age_ms:0});await this.settle();}

@@ -130,16 +130,30 @@ export async function renderComposition(blocks, sender) {
   const pixels=Uint8Array.from({length:p.bitmap_width_px*height},(_,i)=>rgba[i*4]);
   return {bytes:packRaster(pixels,p.bitmap_width_px,height),height};
 }
-export async function renderClaim(code, url) {
-  const qr=await QRCode.toDataURL(url,{width:300,margin:4,errorCorrectionLevel:'M'});
-  const grouped=code.toUpperCase().match(/.{1,8}/g).join('\n');
-  return renderComposition([
-    {type:'text',text:'HELLO, HUMAN.\nDit is jouw PostFax.',size:32},
-    {type:'text',text:'Scan de QR-code, log in en koppel je printer. Of voer de code in bij Mijn drukpers.',size:20},
-    {type:'image',data:qr,height:300},
-    {type:'text',text:grouped,size:24,font:'mono'},
-    {type:'text',text:'Code 15 minuten geldig. Verlopen? Druk na 15 minuten op de knop voor een nieuwe bon.',size:20},
-  ]);
+// The code comes first and large, so even a slip that stops halfway is usable. The QR is
+// drawn module by module (no scaling or dithering) and kept small to limit black area.
+export async function renderClaim(code, url, deviceId='') {
+  const W=p.bitmap_width_px, canvas=createCanvas(W,1200), ctx=canvas.getContext('2d');
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,W,1200);ctx.fillStyle='#000';ctx.textBaseline='top';ctx.textAlign='center';
+  let y=16;
+  const text=(value,size,family='sans',gap=8)=>{ctx.font=font(size,family);for(const line of linesFor(value,ctx,W-40)){ctx.fillText(line,W/2,y);y+=Math.ceil(size*1.3);}y+=gap;};
+  text('HALLO!',40);
+  text('Dit is jouw PostFax. Koppel hem met deze code:',20,'sans',12);
+  const pretty=`${code.slice(0,4)} ${code.slice(4)}`;
+  ctx.font=font(44,'mono');const boxW=Math.ceil(ctx.measureText(pretty).width)+36;
+  ctx.fillRect((W-boxW)/2,y,boxW,3);ctx.fillRect((W-boxW)/2,y+66,boxW,3);ctx.fillRect((W-boxW)/2,y,3,69);ctx.fillRect((W+boxW)/2-3,y,3,69);
+  ctx.fillText(pretty,W/2,y+11);y+=69+14;
+  text(`Vul hem in op ${new URL(url).host} bij Printer, of scan:`,20,'sans',8);
+  const qr=QRCode.create(url,{errorCorrectionLevel:'M'}),n=qr.modules.size,scale=Math.max(3,Math.floor(176/n)),x0=Math.floor((W-n*scale)/2);
+  y+=scale*2;
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(qr.modules.get(r,c))ctx.fillRect(x0+c*scale,y+r*scale,scale,scale);
+  y+=n*scale+scale*2+10;
+  text('Nieuwe bon nodig? Druk op de knop.',20,'sans',4);
+  if(deviceId)text(deviceId,16,'mono',0);
+  const height=Math.min(1200,Math.ceil(y+16));
+  const rgba=ctx.getImageData(0,0,W,height).data;
+  const pixels=Uint8Array.from({length:W*height},(_,i)=>rgba[i*4]);
+  return {bytes:packRaster(pixels,W,height),height};
 }
 export function calibrationRaster(height=3900){
   requireThat([96,p.max_bitmap_height_px].includes(height),400,'Kies de kleine protocoltest of maximale kalibratiebon.');

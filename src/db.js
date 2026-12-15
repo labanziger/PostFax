@@ -18,9 +18,18 @@ export async function openDatabase(config) {
   if (pool) pool.on('error', error => console.error('PostgreSQL-pool:', error.code || error.name));
   const embedded = pool ? null : await PGlite.create(config.memory ? 'memory://' : path.join(config.dataDir, 'postgres'));
   const client = pool || embedded;
-  const initialize=config.initializeDatabase!==false;
+  // 'auto' (serverless): apply schema + missing migrations only when needed, and never
+  // take the site down when that fails. true: always (local). false: never (tests/tools).
+  const auto=config.initializeDatabase==='auto';
+  let initialize=config.initializeDatabase!==false;
   const sql = initialize?await readFile(new URL('./schema.sql', import.meta.url), 'utf8'):'';
   const migrations=initialize?await Promise.all((await readdir(new URL('./migrations/',import.meta.url))).filter(name=>name.endsWith('.sql')).sort().map(async name=>({name,sql:await readFile(new URL(`./migrations/${name}`,import.meta.url),'utf8')}))):[];
+  if(auto && pool){
+    try{
+      const applied=new Set((await pool.query('SELECT id FROM schema_migrations')).rows.map(row=>row.id));
+      initialize=migrations.some(migration=>!applied.has(migration.name));
+    }catch{initialize=true;}
+  }
   const migrate=async connection=>{
     await connection.query('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)');
     for(const migration of migrations){
@@ -42,7 +51,10 @@ export async function openDatabase(config) {
       } catch (error) { await connection.query('ROLLBACK'); throw error; }
       finally { connection.release(); }
     } else if(embedded && initialize){await embedded.exec(`${setup}\n${searchPath};\n${sql}`);await embedded.transaction(migrate);}
-  } catch (error) { if (pool) await pool.end(); else await embedded.close(); throw error; }
+  } catch (error) {
+    if(auto){console.error('Automatische migratie mislukt:',error.code||error.name,error.message);}
+    else{ if (pool) await pool.end(); else await embedded.close(); throw error; }
+  }
   let chain = Promise.resolve();
   const db = {
     schema,

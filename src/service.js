@@ -1,55 +1,88 @@
-import { randomUUID } from 'node:crypto';
-import { passwordHash, passwordMatches, deviceIdPattern, credentialPattern, secret, hash, signature, requireThat } from './security.js';
+import { randomUUID, randomInt } from 'node:crypto';
+import { passwordHash, passwordMatches, deviceIdPattern, credentialPattern, hash, signature, requireThat } from './security.js';
 import { printerProfile as p, estimatedLength, validateBitmap } from './profile.js';
 import { renderComposition, renderClaim } from './raster.js';
 
 const now = () => Date.now();
-const activeStates = ['dispatched','accepted','printing','uncertain'];
+const printingStates = ['dispatched','accepted','printing'];
+const GREEN = '#00CC66', UNCLAIMED = '#FFFFFF';
 export const deviceAvailable = d => d?.online && Number(d.state_at)>=Number(d.connected_at) && now()-Number(d.state_at)<150000;
 export const deviceReady = d => deviceAvailable(d) && d.state.printer === 'idle' && d.state.paper !== 'out';
 const pair = (a,b) => [a,b].sort();
 
+// Short, typeable claim codes without look-alike characters (no 0/O, 1/I/L).
+const CLAIM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const claimCode = () => Array.from({length:8},()=>CLAIM_ALPHABET[randomInt(CLAIM_ALPHABET.length)]).join('');
+// Older slips carry 32 hex characters; those were hashed in lower case.
+export const normalizeClaimCode = code => {
+  const raw = String(code ?? '').replace(/[^a-z0-9]/gi,'');
+  return raw.length === 32 ? raw.toLowerCase() : raw.toUpperCase();
+};
+export const resetReasons = {0:'onbekend',1:'stroom aan',2:'resetknop',3:'software-herstart',4:'crash',5:'interrupt-watchdog',6:'task-watchdog',7:'watchdog',8:'deep sleep',9:'spanningsdip (brown-out)',10:'SDIO',11:'USB',12:'JTAG',13:'eFuse',14:'stroomstoring',15:'CPU-lockup'};
+const short = id => String(id||'').slice(0,8);
+
 export class PostFaxService {
-  constructor(db,storage,config){this.db=db;this.storage=storage;this.config=config;}
+  constructor(db,storage,config){this.db=db;this.storage=storage;this.config=config;this.logBuffer=[];}
+
+  // Device logs are buffered and written outside transactions: a serverless instance has a
+  // single database connection, and a failed transaction should still leave its trace.
+  log(deviceId,level,message,source='server',at=now()){
+    if(!deviceId)return;
+    this.logBuffer.push([deviceId,Number(at)||now(),source,level,String(message).slice(0,500)]);
+    if(this.logBuffer.length>1000)this.logBuffer.splice(0,this.logBuffer.length-1000);
+  }
+  async flushLogs(){
+    while(this.logBuffer.length){
+      const rows=this.logBuffer.splice(0,200),values=[],params=[];
+      rows.forEach((row,i)=>{values.push(`($${i*5+1},$${i*5+2},$${i*5+3},$${i*5+4},$${i*5+5})`);params.push(...row);});
+      try{await this.db.query(`INSERT INTO device_logs(device_id,at,source,level,message) VALUES ${values.join(',')}`,params);}
+      catch(error){console.error('Device-log opslaan mislukt:',error.code||error.name);return;}
+    }
+  }
   async audit(tx,actor,action,target){await tx.query('INSERT INTO audit(actor,action,target,created_at) VALUES($1,$2,$3,$4)',[actor,action,target,now()]);}
   async notify(tx,user,kind){if(user)await tx.query('INSERT INTO notifications(id,user_id,kind,created_at) VALUES($1,$2,$3,$4)',[randomUUID(),user,kind,now()]);}
+
+  // MQTT (local) enrollment. Trust on first use; a new key is accepted and logged.
   async enroll(id,password) {
     requireThat(deviceIdPattern.test(id) && credentialPattern.test(password),403,'Ongeldige device-identiteit.');
     const candidateHash=await passwordHash(password);
     return this.db.tx(async tx=>{
       const device=await tx.one('SELECT * FROM devices WHERE id=$1',[id]);
-      if(device?.credential_hash) requireThat(await passwordMatches(password,device.credential_hash),403,'Device-authenticatie geweigerd.');
-      else if(device) {
-        requireThat(Number(device.credential_reset_until)>now(),403,'Credential-resetvenster verlopen.');
+      if(device?.credential_hash && !(await passwordMatches(password,device.credential_hash))){
         await tx.query('UPDATE devices SET credential_hash=$2,credential_reset_until=0 WHERE id=$1',[id,candidateHash]);
-      } else {
-        requireThat(this.config.allowEnrollment && (!this.config.enrollmentAllowlist.length || this.config.enrollmentAllowlist.includes(id)),403,'Enrollment gesloten.');
+        this.log(id,'warn','Nieuwe device-sleutel geaccepteerd (na factory reset?)');
+      } else if(device && !device.credential_hash) await tx.query('UPDATE devices SET credential_hash=$2,credential_reset_until=0 WHERE id=$1',[id,candidateHash]);
+      else if(!device) {
+        requireThat(this.config.allowEnrollment!==false,403,'Enrollment gesloten.');
         await tx.query('INSERT INTO devices(id,credential_hash,created_at) VALUES($1,$2,$3)',[id,candidateHash,now()]);
         await this.audit(tx,id,'device_enrolled',id);
+        this.log(id,'info','Nieuwe printer aangemeld');
       }
-      await tx.query('UPDATE devices SET connected_at=$2,online=FALSE,state_at=0,last_led=NULL WHERE id=$1',[id,now()]);
+      await tx.query('UPDATE devices SET connected_at=$2,online=FALSE,state_at=0,last_led=NULL,claim_issued_at=CASE WHEN owner_id IS NULL THEN 0 ELSE claim_issued_at END WHERE id=$1',[id,now()]);
       return true;
     });
   }
   async addCommand(tx,deviceId,type,fields={},jobId=null) {
     const id=randomUUID(), payload={v:1,id,type,...fields};
-    requireThat(Buffer.byteLength(JSON.stringify(payload))<3500,400,'MQTT-commando te groot.');
+    requireThat(Buffer.byteLength(JSON.stringify(payload))<3500,400,'Commando te groot.');
     await tx.query('INSERT INTO commands(id,device_id,job_id,type,payload,created_at) VALUES($1,$2,$3,$4,$5,$6)',[id,deviceId,jobId,type,JSON.stringify(payload),now()]);
     return id;
   }
+  // desired_led is "effect|color". Unclaimed printers breathe white; mail waiting is solid green.
   async led(tx,id,pulse=false) {
     const d=await tx.one('SELECT * FROM devices WHERE id=$1',[id]);
     if(!d)return;
     const count=await tx.one("SELECT count(*)::int AS n FROM messages WHERE device_id=$1 AND kind='personal' AND state NOT IN ('printed','discarded')",[id]);
     const printing=await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing') LIMIT 1",[id]);
-    const effect=printing?'breathe':count.n?'solid':'off';
-    await tx.query('UPDATE devices SET desired_led=$2 WHERE id=$1',[id,effect]);
-    if(deviceAvailable(d) && d.last_led!==effect){
-      await this.addCommand(tx,id,'led',{effect,color:'#00CC66',brightness:200,period_ms:2000,duration_ms:0});
-      // Deduplicate intents; worker clears last_led if delivery fails.
-      await tx.query('UPDATE devices SET last_led=$2 WHERE id=$1',[id,effect]);
+    const [effect,color]=!d.owner_id?['breathe',UNCLAIMED]:printing?['breathe',GREEN]:count.n?['solid',GREEN]:['off',GREEN];
+    const desired=`${effect}|${color}`;
+    if(d.desired_led!==desired)await tx.query('UPDATE devices SET desired_led=$2 WHERE id=$1',[id,desired]);
+    if(deviceAvailable(d) && d.last_led!==desired){
+      await this.addCommand(tx,id,'led',{effect,color,brightness:200,period_ms:d.owner_id?2000:3500,duration_ms:0});
+      // Deduplicate intents; state reconciliation clears last_led if delivery fails.
+      await tx.query('UPDATE devices SET last_led=$2 WHERE id=$1',[id,desired]);
     }
-    if(pulse && deviceAvailable(d))await this.addCommand(tx,id,'led',{effect:'pulse',color:'#00CC66',brightness:200,period_ms:1200,duration_ms:2400});
+    if(pulse && deviceAvailable(d))await this.addCommand(tx,id,'led',{effect:'pulse',color:GREEN,brightness:200,period_ms:1200,duration_ms:2400});
   }
   async createRender(user,blocks) {
     const rendered=await renderComposition(blocks,user.username), item=await this.storage.put(rendered);
@@ -57,29 +90,49 @@ export class PostFaxService {
     catch(e){await this.storage.delete(item.id);throw e;}
     return {...item,preview_url:`/api/renders/${item.id}/preview`};
   }
-  async send(userId,recipientId,renderId) {
-    return this.db.tx(async tx=>{
+  // The browser renders the exact 1-bit raster; the server validates and stores it.
+  async sendBitmap(user,recipientId,base64,height) {
+    requireThat(typeof base64==='string' && /^[A-Za-z0-9+/=]+$/.test(base64),400,'Ongeldige afdruk.');
+    const bytes=Buffer.from(base64,'base64');
+    requireThat(Number.isInteger(height) && height>=1 && height<=p.max_bitmap_height_px,400,'Je PostFax is te lang (maximaal 3900 rijen).');
+    requireThat(bytes.length===height*p.bytes_per_row,400,'Onjuiste afdrukgrootte.');
+    const item=await this.storage.put({bytes,height});
+    try{
+      await this.db.query('INSERT INTO renders(id,user_id,height,digest,created_at,expires) VALUES($1,$2,$3,$4,$5,$6)',[item.id,user.id,item.height,item.digest,now(),now()+3600000]);
+      return await this.send(user.id,recipientId,item.id,true);
+    }catch(error){
+      await this.db.query('DELETE FROM renders WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM messages WHERE render_id=$1)',[item.id]).catch(()=>{});
+      await this.storage.delete(item.id).catch(()=>{});
+      throw error;
+    }
+  }
+  async send(userId,recipientId,renderId,verified=false) {
+    const result=await this.db.tx(async tx=>{
       requireThat(userId!==recipientId,400,'Stuur post naar een vriend.');
       const [a,b]=pair(userId,recipientId);
       const relation=await tx.one("SELECT * FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b]);
-      requireThat(relation,403,'Alleen geaccepteerde vrienden kunnen elkaar post sturen.');
+      requireThat(relation,403,'Alleen vrienden kunnen elkaar post sturen.');
       const device=await tx.one('SELECT * FROM devices WHERE owner_id=$1 AND designated=TRUE',[recipientId]);
-      requireThat(device,409,'Deze vriend heeft nog geen ontvangende printer.');
+      requireThat(device,409,'Deze vriend heeft nog geen printer gekoppeld.');
       const render=await tx.one("SELECT * FROM renders WHERE id=$1 AND user_id=$2 AND purpose='personal' AND expires>$3",[renderId,userId,now()]);
-      requireThat(render,400,'Voorbeeld verlopen. Maak een nieuw afdrukvoorbeeld.');
+      requireThat(render,400,'Voorbeeld verlopen. Probeer opnieuw te versturen.');
       requireThat(!(await tx.one('SELECT id FROM messages WHERE render_id=$1',[renderId])),409,'Deze afdruk is al verzonden.');
-      validateBitmap(p.bitmap_width_px,render.height,await this.storage.get(render.id));
+      if(!verified)validateBitmap(p.bitmap_width_px,render.height,await this.storage.get(render.id));
       const quota=await tx.one("SELECT count(*)::int AS n,coalesce(sum(height),0)::bigint AS rows FROM messages WHERE sender_id=$1 AND created_at>$2",[userId,now()-86400000]);
       const deviceQuota=await tx.one("SELECT count(*)::int AS n,coalesce(sum(height),0)::bigint AS rows FROM messages WHERE device_id=$1 AND kind='personal' AND created_at>$2",[device.id,now()-86400000]);
       requireThat(quota.n<this.config.dailyMessageLimit && Number(quota.rows)/p.rows_per_mm+quota.n*p.paper_feed_reserve_mm+estimatedLength(render.height)<=this.config.dailyPaperMm,429,'Je dagelijkse post- of papierlimiet is bereikt.');
       requireThat(Number(deviceQuota.rows)/p.rows_per_mm+deviceQuota.n*p.paper_feed_reserve_mm+estimatedLength(render.height)<=this.config.dailyPaperMm,429,'De dagelijkse papierlimiet van de ontvanger is bereikt.');
-      const id=randomUUID();
+      const id=randomUUID(),sender=await tx.one('SELECT username FROM users WHERE id=$1',[userId]);
       await tx.query("INSERT INTO messages(id,sender_id,recipient_id,device_id,render_id,state,height,created_at) VALUES($1,$2,$3,$4,$5,'pending',$6,$7)",[id,userId,recipientId,device.id,render.id,render.height,now()]);
       await tx.query('UPDATE renders SET expires=$2 WHERE id=$1',[render.id,0]);
       await this.led(tx,device.id,true);
       await this.notify(tx,recipientId,'mail_waiting');
-      return {id,state:'pending'};
+      this.log(device.id,'info',`Nieuwe post van @${sender?.username||'?'} (${render.height} rijen)`);
+      const printing=device.auto_print?await this.autoAuthorize(tx,device.id):false;
+      return {id,state:printing?'authorized':'pending',auto_print:!!device.auto_print};
     });
+    await this.flushLogs();
+    return result;
   }
   async relationship(userId,target,action) {
     requireThat(userId!==target,400,'Kies een ander account.');
@@ -87,9 +140,15 @@ export class PostFaxService {
       requireThat(await tx.one('SELECT id FROM users WHERE id=$1',[target]),404,'Gebruiker niet gevonden.');
       const [a,b]=pair(userId,target), existing=await tx.one('SELECT * FROM relationships WHERE a=$1 AND b=$2',[a,b]);
       if(action==='request') {
-        requireThat(!existing || existing.state==='declined',409,'Er is al een verzoek, vriendschap of blokkade.');
-        await tx.query("INSERT INTO relationships(a,b,requester,state,updated_at) VALUES($1,$2,$3,'pending',$4) ON CONFLICT(a,b) DO UPDATE SET requester=$3,state='pending',blocked_by=NULL,updated_at=$4",[a,b,userId,now()]);
-        await this.notify(tx,target,'friend_request');
+        requireThat(!existing || existing.state==='declined' || (existing.state==='pending' && existing.requester!==userId),409,'Er is al een verzoek, vriendschap of blokkade.');
+        // Asking someone who already asked you simply makes you friends.
+        if(existing?.state==='pending'){
+          await tx.query("UPDATE relationships SET state='accepted',updated_at=$3 WHERE a=$1 AND b=$2",[a,b,now()]);
+          await this.notify(tx,target,'friend_accepted');
+        }else{
+          await tx.query("INSERT INTO relationships(a,b,requester,state,updated_at) VALUES($1,$2,$3,'pending',$4) ON CONFLICT(a,b) DO UPDATE SET requester=$3,state='pending',blocked_by=NULL,updated_at=$4",[a,b,userId,now()]);
+          await this.notify(tx,target,'friend_request');
+        }
       } else if(action==='accept' || action==='decline') {
         requireThat(existing?.state==='pending' && existing.requester!==userId,403,'Geen inkomend verzoek.');
         await tx.query('UPDATE relationships SET state=$3,updated_at=$4 WHERE a=$1 AND b=$2',[a,b,action==='accept'?'accepted':'declined',now()]);
@@ -97,7 +156,7 @@ export class PostFaxService {
       } else if(action==='block') {
         requireThat(existing?.state!=='blocked' || existing.blocked_by===userId,403,'Relatie is niet beschikbaar.');
         await tx.query("INSERT INTO relationships(a,b,requester,state,blocked_by,updated_at) VALUES($1,$2,$3,'blocked',$3,$4) ON CONFLICT(a,b) DO UPDATE SET state='blocked',blocked_by=$3,updated_at=$4",[a,b,userId,now()]);
-        const messages=await tx.rows("SELECT * FROM messages WHERE ((sender_id=$1 AND recipient_id=$2) OR (sender_id=$2 AND recipient_id=$1)) AND state IN ('pending','authorized','failed')",[userId,target]);
+        const messages=await tx.rows("SELECT * FROM messages WHERE ((sender_id=$1 AND recipient_id=$2) OR (sender_id=$2 AND recipient_id=$1)) AND state IN ('pending','authorized','failed','uncertain')",[userId,target]);
         for(const m of messages)await this.discardTx(tx,m,'blocked');
       } else if(action==='remove' || action==='cancel' || action==='unblock') {
         requireThat(existing,404,'Relatie niet gevonden.');
@@ -109,103 +168,194 @@ export class PostFaxService {
       return {ok:true};
     });
   }
-  async issueClaim(deviceId,force=false) {
-    const device=await this.db.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
-    if(!device || device.owner_id || !deviceReady(device) || (device.claim_issued_at && (!force || now()-Number(device.claim_issued_at)<15*60000)))return;
-    const token=secret(16), url=`${this.config.publicUrl}/claim?code=${token}`;
-    const file=await this.storage.put(await renderClaim(token,url));
-    let kept=false;
-    try {
-      await this.db.tx(async tx=>{
-        const d=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
-        if(d.owner_id || (d.claim_issued_at && (!force || now()-Number(d.claim_issued_at)<15*60000)))return;
-        requireThat(!(await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('authorized','dispatched','accepted','printing','uncertain')",[deviceId])),409,'Printer heeft nog een actieve claimbon.');
-        await tx.query("INSERT INTO renders(id,device_id,height,digest,created_at,expires,purpose) VALUES($1,$2,$3,$4,$5,$6,'claim')",[file.id,deviceId,file.height,file.digest,now(),now()+15*60000]);
-        await tx.query('INSERT INTO claims(token_hash,device_id,expires,render_id) VALUES($1,$2,$3,$4)',[hash(token),deviceId,now()+15*60000,file.id]);
-        await tx.query('UPDATE devices SET claim_issued_at=$2 WHERE id=$1',[deviceId,now()]);
-        const messageId=randomUUID();
-        await tx.query("INSERT INTO messages(id,device_id,render_id,kind,state,height,created_at) VALUES($1,$2,$3,'claim','authorized',$4,$5)",[messageId,deviceId,file.id,file.height,now()]);
-        const batch=randomUUID();
-        await tx.query("INSERT INTO batches(id,device_id,kind,created_at) VALUES($1,$2,'setup',$3)",[batch,deviceId,now()]);
-        await this.makeJob(tx,{id:messageId,device_id:deviceId},batch);
-        kept=true;
-      });
-    } finally {if(!kept)await this.storage.delete(file.id);}
+
+  // Cancel every setup/diagnostic slip that is not printing right now.
+  async cancelSystemJobs(tx,deviceId,reason) {
+    const rows=await tx.rows("SELECT j.*,m.render_id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.device_id=$1 AND m.kind<>'personal' AND m.state NOT IN ('printed','discarded')",[deviceId]);
+    for(const job of rows){
+      if(printingStates.includes(job.state) && Number(job.dispatched_at)>now()-120000)continue;
+      await tx.query("UPDATE commands SET state='cancelled',error=$2 WHERE job_id=$1 AND state IN ('queued','sending')",[job.id,reason]);
+      await tx.query("UPDATE jobs SET state=CASE WHEN state IN ('failed','printed') THEN state ELSE 'cancelled' END,error=coalesce(error,$2) WHERE id=$1",[job.id,reason]);
+      await tx.query("UPDATE messages SET state='discarded',error=coalesce(error,$2) WHERE id=$1 AND state NOT IN ('printed','discarded')",[job.message_id,reason]);
+      await this.scheduleDelete(tx,job.render_id);
+    }
+  }
+  // reason: 'auto' (first contact or new boot, rate limited), 'button' (physical press), 'admin'.
+  async issueClaim(deviceId,reason='auto') {
+    try{
+      const device=await this.db.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
+      if(!device || device.owner_id)return false;
+      if(!deviceReady(device)){if(reason!=='auto')this.log(deviceId,'warn','Claimbon niet geprint: printer niet klaar (offline, bezig of papier op).');return false;}
+      const since=now()-Number(device.claim_issued_at||0);
+      if(reason==='auto'){
+        if(Number(device.claim_issued_at))return false;
+        // Never loop: a slip that crashes the printer would otherwise reprint after every reboot.
+        const recent=await this.db.one("SELECT count(*)::int AS n FROM audit WHERE actor=$1 AND action='claim_issued' AND created_at>$2",[deviceId,now()-30*60000]);
+        if(recent.n>=2){this.log(deviceId,'warn','Claimbon niet automatisch herhaald (al 2x in 30 min). Druk op de knop voor een nieuwe bon.');await this.db.query('UPDATE devices SET claim_issued_at=$2 WHERE id=$1',[deviceId,now()]);return false;}
+      } else if(reason==='button' && since<20000)return false;
+      const token=claimCode(),url=`${this.config.publicUrl}/claim?code=${token}`;
+      const file=await this.storage.put(await renderClaim(token,url,deviceId));
+      let kept=false;
+      try{
+        await this.db.tx(async tx=>{
+          const d=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
+          if(d.owner_id)return;
+          if(await tx.one("SELECT j.id FROM jobs j WHERE j.device_id=$1 AND j.state IN ('dispatched','accepted','printing') AND j.dispatched_at>$2",[deviceId,now()-120000]))return;
+          await this.cancelSystemJobs(tx,deviceId,'claim_reissued');
+          const expires=now()+7*86400000;
+          await tx.query("INSERT INTO renders(id,device_id,height,digest,created_at,expires,purpose) VALUES($1,$2,$3,$4,$5,$6,'claim')",[file.id,deviceId,file.height,file.digest,now(),expires]);
+          await tx.query('INSERT INTO claims(token_hash,device_id,expires,render_id) VALUES($1,$2,$3,$4)',[hash(token),deviceId,expires,file.id]);
+          await tx.query('UPDATE devices SET claim_issued_at=$2 WHERE id=$1',[deviceId,now()]);
+          const messageId=randomUUID(),batch=randomUUID();
+          await tx.query("INSERT INTO messages(id,device_id,render_id,kind,state,height,created_at) VALUES($1,$2,$3,'claim','authorized',$4,$5)",[messageId,deviceId,file.id,file.height,now()]);
+          await tx.query("INSERT INTO batches(id,device_id,kind,created_at) VALUES($1,$2,'setup',$3)",[batch,deviceId,now()]);
+          await this.makeJob(tx,{id:messageId,device_id:deviceId},batch);
+          await this.audit(tx,deviceId,'claim_issued',reason);
+          kept=true;
+        });
+      }finally{if(!kept)await this.storage.delete(file.id).catch(()=>{});}
+      if(kept)this.log(deviceId,'info',`Claimbon klaargezet (${reason==='button'?'knopdruk':reason==='admin'?'via beheer':'automatisch'}), code ${token.slice(0,4)}-${token.slice(4)}`);
+      return kept;
+    }catch(error){
+      console.error('Claimbon mislukt:',error.code||error.name);
+      this.log(deviceId,'error',`Claimbon maken mislukt: ${error.message}`);
+      return false;
+    }
+  }
+  async attach(tx,userId,deviceId,via) {
+    const d=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
+    requireThat(d,404,'Printer niet gevonden.');
+    requireThat(!d.owner_id || d.owner_id===userId,409,'Deze printer is al van iemand anders.');
+    // A newly claimed printer becomes the receiving printer; an older one stays yours.
+    await tx.query('UPDATE devices SET designated=FALSE WHERE owner_id=$1 AND id<>$2',[userId,d.id]);
+    await tx.query('UPDATE devices SET owner_id=$2,designated=TRUE,last_led=NULL WHERE id=$1',[d.id,userId]);
+    await tx.query('UPDATE claims SET consumed_by=$2 WHERE device_id=$1 AND consumed_by IS NULL',[d.id,userId]);
+    await this.cancelSystemJobs(tx,d.id,'claimed');
+    await this.audit(tx,userId,'device_claimed',d.id);
+    await this.led(tx,d.id);
+    const user=await tx.one('SELECT username FROM users WHERE id=$1',[userId]);
+    this.log(d.id,'info',`Gekoppeld aan @${user?.username||'?'} (${via})`);
+    return {id:d.id,name:d.name};
   }
   async claim(userId,code) {
-    return this.db.tx(async tx=>{
-      const normalized=String(code).replace(/[\s-]/g,'').toLowerCase();
-      requireThat(/^[a-f0-9]{32}$/.test(normalized),400,'Ongeldige claimcode.');
+    const result=await this.db.tx(async tx=>{
+      const normalized=normalizeClaimCode(code);
+      requireThat(/^[A-Z2-9]{8}$/.test(normalized)||/^[a-f0-9]{32}$/.test(normalized),400,'Ongeldige code. Het zijn 8 tekens van de claimbon.');
       const c=await tx.one('SELECT * FROM claims WHERE token_hash=$1',[hash(normalized)]);
-      requireThat(c && !c.consumed_by && Number(c.expires)>now(),400,'Code ongeldig, gebruikt of verlopen.');
-      const d=await tx.one('SELECT * FROM devices WHERE id=$1',[c.device_id]);
-      requireThat(!d.owner_id,409,'Printer is al gekoppeld.');
-      requireThat(!(await tx.one('SELECT id FROM devices WHERE owner_id=$1 AND designated=TRUE',[userId])),409,'Je hebt al een ontvangende printer. Verwijder deze eerst veilig.');
-      await tx.query('UPDATE devices SET owner_id=$2,designated=TRUE WHERE id=$1',[d.id,userId]);
-      await tx.query('UPDATE claims SET consumed_by=$2 WHERE device_id=$1 AND consumed_by IS NULL',[d.id,userId]);
-      // Possession of this printed code is explicit physical verification of the setup receipt,
-      // including when its device terminal event was lost. This is not a personal-mail receipt.
-      if(c.render_id){
-        const setup=await tx.rows("SELECT * FROM messages WHERE device_id=$1 AND render_id=$2 AND kind='claim' AND state NOT IN ('printed','discarded')",[d.id,c.render_id]);
-        for(const m of setup){
-          await tx.query("UPDATE jobs SET state='cancelled',error='physical_claim_completed' WHERE message_id=$1",[m.id]);
-          await tx.query("UPDATE messages SET state='discarded',error='physical_claim_completed' WHERE id=$1",[m.id]);
-          await this.scheduleDelete(tx,m.render_id);
-        }
-      }
-      await this.audit(tx,userId,'device_claimed',d.id);
-      return {id:d.id,name:d.name};
+      requireThat(c && Number(c.expires)>now(),400,'Code onbekend of verlopen. Druk op de knop van je printer voor een nieuwe bon.');
+      const d=await tx.one('SELECT owner_id FROM devices WHERE id=$1',[c.device_id]);
+      if(d?.owner_id===userId)return {id:c.device_id,already:true};
+      requireThat(!c.consumed_by,400,'Deze code is al gebruikt.');
+      return this.attach(tx,userId,c.device_id,'claimcode');
     });
+    await this.flushLogs();
+    return result;
   }
+  // Direct claim from the website: any online printer without an owner.
+  async adopt(userId,deviceId) {
+    const result=await this.db.tx(async tx=>{
+      const d=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
+      requireThat(d && !d.owner_id,409,'Deze printer heeft al een eigenaar.');
+      return this.attach(tx,userId,deviceId,'website');
+    });
+    await this.flushLogs();
+    return result;
+  }
+  // Retries reuse the job id: firmware remembers its last eight printed job ids and answers
+  // a repeated id with "printed" instead of printing twice when only the receipt was lost.
   async makeJob(tx,message,batch) {
-    const id=randomUUID();
-    await tx.query("INSERT INTO jobs(id,message_id,device_id,batch_id,state,created_at) VALUES($1,$2,$3,$4,'authorized',$5)",[id,message.id,message.device_id,batch,now()]);
-    await tx.query("UPDATE messages SET state='authorized',error=NULL WHERE id=$1",[message.id]);
+    const previous=await tx.one('SELECT id,state FROM jobs WHERE message_id=$1 ORDER BY created_at DESC LIMIT 1',[message.id]);
+    let id;
+    if(previous && ['failed','cancelled','uncertain'].includes(previous.state)){
+      id=previous.id;
+      await tx.query("UPDATE jobs SET state='authorized',batch_id=$2,error=NULL,deadline=NULL,dispatched_at=NULL WHERE id=$1",[id,batch]);
+    }else{
+      id=randomUUID();
+      await tx.query("INSERT INTO jobs(id,message_id,device_id,batch_id,state,created_at) VALUES($1,$2,$3,$4,'authorized',$5)",[id,message.id,message.device_id,batch,now()]);
+    }
+    await tx.query("UPDATE messages SET state='authorized',error=NULL,attempts=attempts+1,last_attempt_at=$2 WHERE id=$1",[message.id,now()]);
     return id;
   }
-  async authorize(tx,device,event) {
-    if(event.queued!==false || Number(event.age_ms)!==0 || !['short','double'].includes(event.press) || !deviceReady(device))return;
-    if(await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('authorized','dispatched','accepted','printing','uncertain') LIMIT 1",[device.id]))return;
-    // Failed or uncertain oldest mail is a FIFO barrier until consciously resolved.
-    const oldest=await tx.one("SELECT * FROM messages WHERE device_id=$1 AND kind='personal' AND state NOT IN ('printed','discarded') ORDER BY position LIMIT 1",[device.id]);
-    if(!oldest || oldest.state!=='pending')return;
-    const messages=event.press==='short'?[oldest]:await tx.rows("SELECT * FROM messages WHERE device_id=$1 AND kind='personal' AND state='pending' ORDER BY position",[device.id]);
+  async activeJob(tx,deviceId){return tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('authorized','dispatched','accepted','printing') LIMIT 1",[deviceId]);}
+  async otaRunning(tx,deviceId){return tx.one("SELECT id FROM ota_deployments WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed','uncertain')",[deviceId]);}
+  // Release pending personal mail: 'short' = oldest, 'double'/'all' = everything waiting.
+  async release(tx,device,mode,source) {
+    if(!deviceReady(device)){this.log(device.id,'warn',`${source}: niet geprint, printer is ${!deviceAvailable(device)?'offline':device.state.paper==='out'?'zonder papier':'bezig'}.`);return 0;}
+    if(await this.activeJob(tx,device.id)){this.log(device.id,'info',`${source}: genegeerd, er wordt al geprint.`);return 0;}
+    if(await this.otaRunning(tx,device.id)){this.log(device.id,'info',`${source}: genegeerd, firmware-update bezig.`);return 0;}
+    const messages=mode==='short'
+      ?[await tx.one("SELECT * FROM messages WHERE device_id=$1 AND kind='personal' AND state='pending' ORDER BY position LIMIT 1",[device.id])].filter(Boolean)
+      :await tx.rows("SELECT * FROM messages WHERE device_id=$1 AND kind='personal' AND state='pending' ORDER BY position",[device.id]);
+    if(!messages.length){this.log(device.id,'info',`${source}: geen post in de wachtrij.`);return 0;}
     const batch=randomUUID();
-    await tx.query('INSERT INTO batches(id,device_id,kind,created_at) VALUES($1,$2,$3,$4)',[batch,device.id,event.press,now()]);
+    await tx.query('INSERT INTO batches(id,device_id,kind,created_at) VALUES($1,$2,$3,$4)',[batch,device.id,mode,now()]);
     for(const message of messages)await this.makeJob(tx,message,batch);
-    await this.audit(tx,device.id,`physical_${event.press}`,batch);
+    await this.audit(tx,device.id,`release_${mode}`,batch);
     await this.led(tx,device.id);
+    this.log(device.id,'info',`${source}: ${messages.length} bericht${messages.length===1?'':'en'} naar de printer.`);
+    return messages.length;
   }
+  async authorize(tx,device,event) {
+    if(event.queued!==false || Number(event.age_ms)!==0 || !['short','double'].includes(event.press))return;
+    await this.release(tx,device,event.press,event.press==='short'?'Knop (kort)':'Knop (dubbel)');
+  }
+  // Auto-print: one message at a time, at most three automatic attempts per message.
+  async autoAuthorize(tx,deviceId) {
+    const d=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
+    if(!d?.auto_print || !d.owner_id || !deviceReady(d))return false;
+    if(await this.activeJob(tx,deviceId) || await this.otaRunning(tx,deviceId))return false;
+    const message=await tx.one("SELECT * FROM messages WHERE device_id=$1 AND kind='personal' AND state='pending' AND attempts<3 AND last_attempt_at<$2 ORDER BY position LIMIT 1",[deviceId,now()-30000]);
+    if(!message)return false;
+    const batch=randomUUID();
+    await tx.query("INSERT INTO batches(id,device_id,kind,created_at) VALUES($1,$2,'auto',$3)",[batch,deviceId,now()]);
+    await this.makeJob(tx,message,batch);
+    await this.led(tx,deviceId);
+    this.log(deviceId,'info',`Automatisch printen: bericht ${short(message.id)} (poging ${Number(message.attempts)+1}).`);
+    return true;
+  }
+  // A failed attempt never blocks the printer. Personal mail goes back into the queue
+  // (the LED stays on, the next press prints it again); setup slips are dropped.
   async stopBatch(tx,job,error,uncertain=false) {
-    // A stopped intent must never remain deliverable after a reboot, timeout or recovery.
     await tx.query("UPDATE commands SET state='cancelled',error=$2 WHERE job_id=$1 AND state IN ('queued','sending')",[job.id,error]);
-    await tx.query('UPDATE jobs SET state=$2,error=$3 WHERE id=$1',[job.id,uncertain?'uncertain':'failed',error]);
-    await tx.query('UPDATE messages SET state=$2,error=$3 WHERE id=$1',[job.message_id,uncertain?'uncertain':'failed',error]);
+    await tx.query("UPDATE jobs SET state='failed',error=$2 WHERE id=$1",[job.id,error]);
+    const message=await tx.one('SELECT * FROM messages WHERE id=$1',[job.message_id]);
+    if(message && !['printed','discarded'].includes(message.state)){
+      if(message.kind==='personal')await tx.query("UPDATE messages SET state='pending',error=$2 WHERE id=$1",[message.id,error]);
+      else{await tx.query("UPDATE messages SET state='discarded',error=$2 WHERE id=$1",[message.id,error]);await this.scheduleDelete(tx,message.render_id);}
+    }
     if(job.batch_id) {
       await tx.query("UPDATE batches SET state='stopped' WHERE id=$1",[job.batch_id]);
-      const rest=await tx.rows("UPDATE jobs SET state='cancelled' WHERE batch_id=$1 AND state='authorized' RETURNING message_id",[job.batch_id]);
+      const rest=await tx.rows("UPDATE jobs SET state='cancelled' WHERE batch_id=$1 AND state='authorized' RETURNING id,message_id",[job.batch_id]);
       for(const row of rest)await tx.query("UPDATE messages SET state='pending' WHERE id=$1 AND state='authorized'",[row.message_id]);
     }
+    const what=message?.kind==='claim'?'Claimbon':message?.kind==='calibration'?'Testbon':'Bericht';
+    this.log(job.device_id,uncertain?'warn':'error',`${what} ${short(job.id)} mislukt: ${error}${uncertain?' (mogelijk deels geprint)':''}${message?.kind==='personal'?' — staat weer in de wachtrij':message?.kind==='claim'?' — druk op de knop voor een nieuwe bon':''}`);
     await this.led(tx,job.device_id);
   }
   async discardTx(tx,message,reason='discarded') {
-    requireThat(!activeStates.includes(message.state),409,'Al verstuurde of onzekere post kan niet worden geannuleerd. Los de printstatus eerst op.');
+    requireThat(!printingStates.includes(message.state),409,'Dit bericht wordt nu geprint. Wacht even.');
     const jobs=await tx.rows("SELECT * FROM jobs WHERE message_id=$1 AND state='authorized'",[message.id]);
-    for(const job of jobs)await this.stopBatch(tx,job,reason);
+    for(const job of jobs){
+      await tx.query("UPDATE jobs SET state='cancelled',error=$2 WHERE id=$1",[job.id,reason]);
+      await tx.query("UPDATE commands SET state='cancelled',error=$2 WHERE job_id=$1 AND state IN ('queued','sending')",[job.id,reason]);
+    }
     await tx.query("UPDATE messages SET state='discarded',error=$2 WHERE id=$1",[message.id,reason]);
     await this.scheduleDelete(tx,message.render_id);
     await this.led(tx,message.device_id);
   }
   async scheduleDelete(tx,renderId) {if(renderId)await tx.query('INSERT INTO deletions(render_id,created_at) VALUES($1,$2) ON CONFLICT DO NOTHING',[renderId,now()]);}
+  // The firmware reports printed: trust it, also for an attempt that already timed out.
   async complete(tx,job) {
-    if(job.state==='printed' || job.state==='cancelled')return;
-    requireThat(['dispatched','accepted','printing','uncertain','failed'].includes(job.state),409,'Job is nooit verstuurd.');
+    if(job.state==='printed')return;
     await tx.query("UPDATE jobs SET state='printed',error=NULL WHERE id=$1",[job.id]);
     const message=await tx.one("UPDATE messages SET state='printed',printed_at=$2,error=NULL WHERE id=$1 RETURNING *",[job.message_id,now()]);
     await tx.query("UPDATE commands SET payload=payload-'bitmap',state='completed' WHERE job_id=$1",[job.id]);
-    await this.scheduleDelete(tx,message.render_id);
-    await this.notify(tx,message.sender_id,'device_reported_printed');
+    if(message){
+      await this.scheduleDelete(tx,message.render_id);
+      if(message.kind==='personal')await this.notify(tx,message.sender_id,'device_reported_printed');
+    }
     if(job.batch_id && !(await tx.one("SELECT id FROM jobs WHERE batch_id=$1 AND state='authorized'",[job.batch_id])))await tx.query("UPDATE batches SET state='complete' WHERE id=$1",[job.batch_id]);
+    this.log(job.device_id,'info',`${message?.kind==='claim'?'Claimbon':message?.kind==='calibration'?'Testbon':'Bericht'} ${short(job.id)} geprint.`);
     await this.led(tx,job.device_id);
   }
   async receive(deviceId,topic,payload,retained=false,context={}) {
@@ -232,14 +382,21 @@ export class PostFaxService {
         // HTTP has an explicit per-boot identity and 64-bit monotonic uptime. A late
         // timed-out request may arrive after a newer request on another instance.
         if(context.httpBootId && payload.uptime_ms<Number(d.last_uptime))return;
-        if(context.httpBootId&&payload.led?.effect&&payload.led.effect!==d.desired_led){
-          // LED operations are idempotent and can be reconciled after a lost
-          // response. Print operations deliberately have no such retry path.
-          await tx.query("UPDATE commands SET state='cancelled',error='led_reconciled' WHERE device_id=$1 AND type='led' AND state IN ('queued','sending')",[deviceId]);
-          await tx.query('UPDATE devices SET last_led=NULL WHERE id=$1',[deviceId]);
+        if(context.httpBootId&&payload.led?.effect){
+          const [effect,color=GREEN]=String(d.desired_led||'off').split('|');
+          if(payload.led.effect!==effect || (effect!=='off' && payload.led.color && String(payload.led.color).toUpperCase()!==color)){
+            // LED operations are idempotent and can be reconciled after a lost response.
+            await tx.query("UPDATE commands SET state='cancelled',error='led_reconciled' WHERE device_id=$1 AND type='led' AND state IN ('queued','sending')",[deviceId]);
+            await tx.query('UPDATE devices SET last_led=NULL WHERE id=$1',[deviceId]);
+          }
         }
         const reboot=!context.httpBootId && payload.uptime_ms+2000<Number(d.last_uptime);
         await tx.query('UPDATE devices SET state=$2,state_at=$3,last_uptime=$4,boot_epoch=boot_epoch+$5 WHERE id=$1',[deviceId,JSON.stringify(payload),now(),payload.uptime_ms,reboot?1:0]);
+        if(Number(d.state_at)===0 || reboot){
+          const reason=resetReasons[payload.reset_reason]??payload.reset_reason??'?';
+          this.log(deviceId,payload.reset_reason===9||payload.reset_reason===4?'warn':'info',`Online: firmware ${payload.fw||'?'} (${payload.board||'?'}), herstart door ${reason}, wifi "${payload.ssid||'?'}" ${payload.rssi??'?'} dBm, ${Math.round((payload.free_heap||0)/1024)} kB vrij, papier ${payload.paper}, CTS ${payload.printer_cts||'?'}.`);
+          if(payload.reset_reason===9)this.log(deviceId,'warn','Brown-out: de voeding zakte in. Gebruik een sterkere 5V-voeding (2A+) of zet de zuinige printstand aan in beheer.');
+        }else if(d.state?.paper && d.state.paper!==payload.paper)this.log(deviceId,payload.paper==='out'?'warn':'info',`Papier: ${d.state.paper} → ${payload.paper}`);
         if(reboot){
           const jobs=await tx.rows("SELECT * FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[deviceId]);
           for(const j of jobs)await this.stopBatch(tx,j,'device_rebooted',true);
@@ -249,6 +406,7 @@ export class PostFaxService {
       return;
     }
     if(topic!=='event' || retained || !['button','job','ack','ota'].includes(payload.type) || !Number.isSafeInteger(payload.seq) || payload.seq<1 || !Number.isSafeInteger(payload.uptime_ms) || payload.uptime_ms<0)return;
+    let unclaimedPress=false;
     await this.db.tx(async tx=>{
       const device=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
       if(!device)return;
@@ -259,38 +417,47 @@ export class PostFaxService {
       if(payload.type==='button') {
         const recent=await tx.one("SELECT count(*)::int AS n FROM events WHERE device_id=$1 AND type='button' AND received_at>$2",[deviceId,now()-1000]);
         if(recent.n>5)return;
-        if(!device.owner_id)return; // unclaimed physical reissue is handled outside transaction
+        if(!device.owner_id){
+          this.log(deviceId,'info',`Knop (${payload.press}) op printer zonder eigenaar.`);
+          unclaimedPress=payload.queued===false && payload.age_ms===0 && ['short','double'].includes(payload.press);
+          return;
+        }
+        if(payload.press==='long'){this.log(deviceId,'info','Knop lang ingedrukt (geen actie).');return;}
         await this.authorize(tx,device,payload);
       } else if(payload.type==='ack') {
         const command=await tx.one('SELECT * FROM commands WHERE id=$1 AND device_id=$2',[payload.cmd_id,deviceId]);
         if(!command || ['completed','acked','rejected'].includes(command.state))return;
         await tx.query('UPDATE commands SET state=$2,ack_at=$3,error=$4 WHERE id=$1',[command.id,payload.ok?'acked':'rejected',now(),payload.ok?null:String(payload.error||'rejected').slice(0,100)]);
         if(command.type==='led' && !payload.ok)await tx.query('UPDATE devices SET last_led=NULL WHERE id=$1',[deviceId]);
+        if(!payload.ok)this.log(deviceId,'warn',`Commando ${command.type} geweigerd: ${payload.error||'onbekend'}`);
+        else if(command.type!=='led')this.log(deviceId,'info',`Commando ${command.type} ontvangen${payload.note?` (${payload.note})`:''}.`);
         if(command.job_id){
           const job=await tx.one('SELECT * FROM jobs WHERE id=$1',[command.job_id]);
           if(!job || job.state==='printed')return;
-          if(!payload.ok)await this.stopBatch(tx,job,String(payload.error||'rejected').slice(0,100));
-          else if(payload.note==='duplicate')await this.stopBatch(tx,job,'duplicate_ack_without_completion',true);
-          else if(job.state==='dispatched'){
+          if(!payload.ok){if(printingStates.includes(job.state))await this.stopBatch(tx,job,String(payload.error||'rejected').slice(0,100));}
+          // A duplicate ack is always followed by the firmware's own job events.
+          else if(payload.note!=='duplicate' && job.state==='dispatched'){
             await tx.query("UPDATE jobs SET state='accepted' WHERE id=$1",[job.id]);
-            await tx.query("UPDATE messages SET state='accepted' WHERE id=$1",[job.message_id]);
+            await tx.query("UPDATE messages SET state='accepted' WHERE id=$1 AND state='dispatched'",[job.message_id]);
           }
         }
       } else if(payload.type==='job') {
         const job=await tx.one('SELECT * FROM jobs WHERE id=$1 AND device_id=$2',[payload.job_id,deviceId]);
-        if(!job || ['printed','cancelled','authorized'].includes(job.state))return;
+        if(!job || job.state==='printed')return;
         if(payload.status==='printed')await this.complete(tx,job);
         else if(payload.status==='printing' && ['dispatched','accepted'].includes(job.state)) {
           await tx.query("UPDATE jobs SET state='printing' WHERE id=$1",[job.id]);
           await tx.query("UPDATE messages SET state='printing' WHERE id=$1",[job.message_id]);
-        } else if(payload.status==='failed')await this.stopBatch(tx,job,String(payload.error||'unknown_error').slice(0,100),['download_incomplete','printer_busy'].includes(payload.error));
+          this.log(deviceId,'info',`Printen begonnen: ${short(job.id)}.`);
+        } else if(payload.status==='failed' && printingStates.includes(job.state))await this.stopBatch(tx,job,String(payload.error||'unknown_error').slice(0,100),['download_incomplete','printer_busy'].includes(payload.error));
       } else if(payload.type==='ota') {
         if(!['downloading','verifying','rebooting','success','rolled_back','failed'].includes(payload.status))return;
+        this.log(deviceId,['failed','rolled_back'].includes(payload.status)?'error':'info',`Firmware-update ${payload.version||''}: ${payload.status}${payload.error?` (${payload.error})`:''}`);
         if(context.httpBootId)await tx.query("UPDATE ota_deployments SET state=$2,error=$3 WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed') AND release_id IN (SELECT id FROM releases WHERE version=$4 AND board=$5)",[deviceId,payload.status,payload.error?String(payload.error).slice(0,100):null,payload.version||'',payload.board||'']);
         else await tx.query("UPDATE ota_deployments SET state=$2,error=$3 WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed')",[deviceId,payload.status,payload.error?String(payload.error).slice(0,100):null]);
       }
     });
-    if(payload.type==='button' && payload.queued===false && payload.age_ms===0 && payload.press==='short')await this.issueClaim(deviceId,true);
+    if(unclaimedPress)await this.issueClaim(deviceId,'button');
   }
   async dispatchCandidates(deviceId=null,bootId=null) {
     return this.db.tx(async tx=>{
@@ -299,8 +466,9 @@ export class PostFaxService {
       const devices=deviceId?await tx.rows('SELECT * FROM devices WHERE online=TRUE AND id=$1',[deviceId]):await tx.rows('SELECT * FROM devices WHERE online=TRUE');
       if(bootId)requireThat(devices[0]?.http_boot_id===bootId,403,'Device-boot gewijzigd.');
       for(const d of devices) {
-        if(!deviceReady(d) || await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing','uncertain')",[d.id]))continue;
-        if(await tx.one("SELECT id FROM ota_deployments WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed','uncertain')",[d.id]))continue;
+        if(d.auto_print)await this.autoAuthorize(tx,d.id);
+        if(!deviceReady(d) || await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[d.id]))continue;
+        if(await this.otaRunning(tx,d.id))continue;
         const job=await tx.one("SELECT j.*,m.render_id,m.height,m.sender_id,m.recipient_id,m.kind,m.position FROM jobs j JOIN messages m ON m.id=j.message_id JOIN batches b ON b.id=j.batch_id WHERE j.device_id=$1 AND j.state='authorized' AND b.state='active' ORDER BY m.position LIMIT 1",[d.id]);
         if(!job)continue;
         if(job.kind==='personal'){
@@ -312,10 +480,11 @@ export class PostFaxService {
         catch {await this.stopBatch(tx,job,'bitmap_missing_or_invalid');continue;}
         const expires=now()+30*60000;
         const url=`${this.config.publicUrl}/files/${job.render_id}.bin?e=${expires}&s=${signature(this.config.downloadSecret,job.render_id,expires)}`;
-        await tx.query("UPDATE jobs SET state='dispatched',dispatched_at=$2,deadline=$3 WHERE id=$1",[job.id,now(),now()+Math.ceil(job.height*.06+30)*1000]);
+        await tx.query("UPDATE jobs SET state='dispatched',dispatched_at=$2,deadline=$3 WHERE id=$1",[job.id,now(),now()+Math.ceil(job.height*.08+60)*1000]);
         await tx.query("UPDATE messages SET state='dispatched' WHERE id=$1",[job.message_id]);
         const commandId=await this.addCommand(tx,d.id,'print',{job_id:job.id,bitmap:{url,width:p.bitmap_width_px,height:job.height},feed_lines:p.feed_lines},job.id);
         await tx.query("INSERT INTO attempts(id,job_id,command_id,created_at,state) VALUES($1,$2,$3,$4,'dispatch_intent')",[randomUUID(),job.id,commandId,now()]);
+        this.log(d.id,'info',`Printopdracht verstuurd: ${job.kind==='claim'?'claimbon':job.kind==='calibration'?'testbon':'bericht'} ${short(job.id)} (${job.height} rijen, ~${Math.round(estimatedLength(job.height))} mm).`);
         await this.led(tx,d.id);
       }
       const commands=await tx.rows("SELECT c.* FROM commands c JOIN devices d ON d.id=c.device_id WHERE c.state='queued' AND d.online=TRUE"+(deviceId?' AND c.device_id=$1':'')+" ORDER BY CASE WHEN c.type='print' THEN 0 ELSE 1 END,c.created_at,c.id",deviceId?[deviceId]:[]);
@@ -326,12 +495,13 @@ export class PostFaxService {
           if(!eligible){await tx.query("UPDATE commands SET state='cancelled',error='job_not_deliverable' WHERE id=$1",[c.id]);continue;}
         }
         const count=counts.get(c.device_id)||0;
-        if(count>=4)continue; // tick is once a second; 4 leaves headroom
+        if(count>=4)continue;
         const d=devices.find(d=>d.id===c.device_id);
         if(!deviceAvailable(d))continue;
         counts.set(c.device_id,count+1);
         // Persist before any network operation. Never replay a 'sending' print intent.
         await tx.query("UPDATE commands SET state='sending',sent_at=$2 WHERE id=$1",[c.id,now()]);
+        if(!['led','print'].includes(c.type))this.log(c.device_id,'info',`Commando verstuurd: ${c.type}.`);
         selected.push(c);
       }
       return selected;
@@ -342,35 +512,45 @@ export class PostFaxService {
       await tx.query('UPDATE devices SET online=FALSE,state_at=0,last_led=NULL');
       const active=await tx.rows("SELECT * FROM jobs WHERE state IN ('dispatched','accepted','printing')");
       for(const job of active)await this.stopBatch(tx,job,'backend_restart',true);
-      const queued=await tx.rows("UPDATE jobs SET state='cancelled' WHERE state='authorized' RETURNING message_id");
+      const queued=await tx.rows("UPDATE jobs SET state='cancelled' WHERE state='authorized' RETURNING message_id",[]);
       for(const row of queued)await tx.query("UPDATE messages SET state='pending' WHERE id=$1 AND kind='personal' AND state='authorized'",[row.message_id]);
       await tx.query("UPDATE commands SET state='cancelled' WHERE state IN ('sending','queued')");
       await tx.query("UPDATE ota_deployments SET state='uncertain' WHERE state NOT IN ('success','rolled_back','failed')");
     });
+    await this.flushLogs();
   }
+  // Recipient actions on their own queue, from the website.
   async resolve(userId,messageId,action,acceptRisk=false) {
-    return this.db.tx(async tx=>{
+    const result=await this.db.tx(async tx=>{
       const m=await tx.one("SELECT * FROM messages WHERE id=$1 AND recipient_id=$2 AND kind='personal'",[messageId,userId]);
       requireThat(m,404,'Post niet gevonden.');
       const job=await tx.one('SELECT * FROM jobs WHERE message_id=$1 ORDER BY created_at DESC LIMIT 1',[m.id]);
       if(action==='discard')await this.discardTx(tx,m);
-      else if(action==='printed') {
-        requireThat(['uncertain','failed'].includes(m.state) && job && acceptRisk,400,'Bevestig de fysieke printcontrole.');
-        // Owner resolution is not represented as a device-reported confirmation.
-        await tx.query("UPDATE jobs SET state='cancelled',error='owner_confirmed_physical_output' WHERE id=$1",[job.id]);
+      else if(action==='print'){
+        requireThat(m.state==='pending',409,'Dit bericht wacht niet meer.');
+        const d=await tx.one('SELECT * FROM devices WHERE id=$1',[m.device_id]);
+        requireThat(deviceReady(d),409,'Je printer is niet klaar (offline, bezig of papier op).');
+        requireThat(!(await this.activeJob(tx,d.id)),409,'Je printer is al aan het printen.');
+        const batch=randomUUID();
+        await tx.query("INSERT INTO batches(id,device_id,kind,created_at) VALUES($1,$2,'web',$3)",[batch,d.id,now()]);
+        await this.makeJob(tx,m,batch);
+        this.log(d.id,'info',`Printen via de website: bericht ${short(m.id)}.`);
+      } else if(action==='printed') {
+        requireThat(!['printed','discarded'].includes(m.state),409,'Dit bericht is al afgehandeld.');
+        requireThat(acceptRisk,400,'Bevestig dat het op papier staat.');
+        if(job && job.state!=='printed')await tx.query("UPDATE jobs SET state='cancelled',error='owner_confirmed_physical_output' WHERE id=$1",[job.id]);
         await tx.query("UPDATE messages SET state='discarded',error='owner_confirmed_physical_output',printed_at=$2 WHERE id=$1",[m.id,now()]);
         await this.scheduleDelete(tx,m.render_id);
       } else if(action==='retry') {
-        requireThat(['failed','uncertain'].includes(m.state),409,'Deze post wacht niet op herstel.');
-        requireThat(m.state!=='uncertain' || acceptRisk,400,'Bevestig dat gedeeltelijke of dubbele uitvoer mogelijk is.');
-        if(job)await tx.query("UPDATE jobs SET state='cancelled' WHERE id=$1",[job.id]);
+        requireThat(['failed','uncertain','pending'].includes(m.state),409,'Deze post wacht niet op herstel.');
         await tx.query("UPDATE messages SET state='pending',error=NULL WHERE id=$1",[m.id]);
-        // New physical press required. New job ID is an explicit recipient-authorized retry.
-      } else requireThat(false,400,'Ongeldige herstelactie.');
-      await this.audit(tx,userId,`message_resolution_${action}`,m.id);
+      } else requireThat(false,400,'Ongeldige actie.');
+      await this.audit(tx,userId,`message_${action}`,m.id);
       await this.led(tx,m.device_id);
       return {ok:true};
     });
+    await this.flushLogs();
+    return result;
   }
   async clean() {
     await this.db.tx(async tx=>{
@@ -383,8 +563,9 @@ export class PostFaxService {
       await tx.query('DELETE FROM rate_limit_buckets WHERE expires<$1',[now()]);
       await tx.query('DELETE FROM events WHERE received_at<$1',[now()-30*86400000]);
       await tx.query('DELETE FROM audit WHERE created_at<$1',[now()-30*86400000]);
+      await tx.query('DELETE FROM device_logs WHERE at<$1',[now()-14*86400000]);
       await tx.query('DELETE FROM notifications WHERE created_at<$1',[now()-90*86400000]);
-      await tx.query("UPDATE ota_deployments SET state='uncertain' WHERE state NOT IN ('success','rolled_back','failed','uncertain') AND created_at<$1",[now()-5*60000]);
+      await tx.query("UPDATE ota_deployments SET state='uncertain' WHERE state NOT IN ('success','rolled_back','failed','uncertain') AND created_at<$1",[now()-10*60000]);
       const historical=await tx.rows("SELECT id FROM messages WHERE state IN ('printed','discarded') AND render_id IS NULL AND created_at<$1",[now()-90*86400000]);
       for(const m of historical){
         await tx.query('DELETE FROM attempts WHERE job_id IN (SELECT id FROM jobs WHERE message_id=$1)',[m.id]);
@@ -397,10 +578,11 @@ export class PostFaxService {
       await tx.query("DELETE FROM commands WHERE job_id IS NULL AND state NOT IN ('queued','sending') AND created_at<$1 AND NOT EXISTS(SELECT 1 FROM ota_deployments WHERE command_id=commands.id)",[now()-30*86400000]);
     });
     await this.flushDeletions();
+    await this.flushLogs();
     await this.storage.sweepOrphans(this.db);
   }
   async flushDeletions(){
-    const deletions=await this.db.rows('SELECT * FROM deletions LIMIT 100');
+    const deletions=await this.db.rows('SELECT * FROM deletions WHERE tries<20 LIMIT 100');
     for(const deletion of deletions){
       try{
         await this.storage.delete(deletion.render_id);

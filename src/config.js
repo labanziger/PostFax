@@ -3,13 +3,12 @@ import path from 'node:path';
 import { secret } from './security.js';
 import { databaseConfigFromEnv } from './database-config.js';
 
+// Informational checklist (shown in admin). Only missing essentials block a production start.
 export function productionProblems(c) {
   const errors = [];
   if (!c.publicUrl.startsWith('https://')) errors.push('PUBLIC_URL moet HTTPS gebruiken');
   if(c.transport==='https-poll'){
     if(!c.supabaseUrl?.startsWith('https://')||!c.supabaseSecretKey)errors.push('Private Supabase-opslag ontbreekt');
-    if(!c.inviteRequired)errors.push('Pilot vereist uitnodigingen');
-    if(c.enrollmentAllowlist.length>2)errors.push('Pilot staat maximaal twee printers toe');
   }else{
     if (!c.mqttUrl.startsWith('mqtts://')) errors.push('MQTT_URL moet mqtts gebruiken');
     if (!c.tlsCert || !c.tlsKey) errors.push('MQTT TLS-certificaat/sleutel ontbreken');
@@ -17,9 +16,6 @@ export function productionProblems(c) {
   if (!c.databaseUrl) errors.push('Extern PostgreSQL ontbreekt');
   if (!c.explicitSecrets) errors.push('Expliciete secrets van minimaal 32 tekens ontbreken');
   if (c.enableSimulator) errors.push('Simulator moet uit in productie');
-  if (c.allowEnrollment && c.enrollmentAllowlist.length === 0) errors.push('Open TOFU enrollment zonder allowlist');
-  for (const [k,v] of Object.entries(c.gates)) if (!v) errors.push(`Niet geverifieerd: ${k}`);
-  if (!c.tlsEvidence) errors.push('TLS_TEST_EVIDENCE ontbreekt');
   return errors;
 }
 export async function loadConfig(overrides = {}) {
@@ -51,6 +47,9 @@ export async function loadConfig(overrides = {}) {
     workerSecret: env.WORKER_SECRET || local.worker,
     explicitSecrets: ['SESSION_SECRET','DOWNLOAD_SECRET','WORKER_SECRET'].every(k => (env[k] || '').length >= 32),
     adminUsernames: (env.ADMIN_USERNAMES || '').split(',').filter(Boolean),
+    // Friends edition: every signed-in account can open the admin portal unless restricted.
+    everyoneAdmin: env.ADMIN_MODE !== 'restricted',
+    pollMs: Number(env.DEVICE_POLL_MS || 15000),
     allowEnrollment: env.ALLOW_ENROLLMENT !== 'false',
     enrollmentAllowlist: (env.ENROLLMENT_ALLOWLIST || '').split(',').map(value=>value.trim()).filter(Boolean),
     enableSimulator: env.ENABLE_SIMULATOR !== 'false' && env.NODE_ENV !== 'production',
@@ -62,8 +61,7 @@ export async function loadConfig(overrides = {}) {
   new URL(config.publicUrl);
   config.publicMqttUrl=env.MQTT_PUBLIC_URL||`${config.tlsCert?'mqtts':'mqtt'}://${new URL(config.publicUrl).hostname}:${config.mqttPort}`;
   const problems = productionProblems(config);
-  // A restricted pilot collects physical evidence without claiming full launch readiness.
-  const blockers=config.serverless&&config.pilotMode?problems.filter(problem=>!problem.startsWith('Niet geverifieerd:')&&problem!=='TLS_TEST_EVIDENCE ontbreekt'):problems;
+  const blockers=config.serverless?problems.filter(problem=>!problem.startsWith('PUBLIC_URL')&&!problem.startsWith('MQTT')):problems;
   if (config.production && blockers.length) throw new Error(`Productiestart geblokkeerd: ${blockers.join('; ')}`);
   return config;
 }
