@@ -57,3 +57,14 @@ The server acknowledges events only after commit, including duplicates and delib
 Bitmap/firmware download URLs remain in existing commands. HTTPS GET with verified TLS, Content-Length, identity encoding and no redirect to an unapproved host. Preserve 384px/1-bit/MSB-first/48 bytes per row, maximum application bitmap height 3900 and two feed lines. Preserve hardware pins, baud, CTS, heat and paper handling. An incomplete/ambiguous download must not be reported printed.
 
 Fixtures: `test/fixtures/device-https-v1.json`. Firmware and server must use these examples; any wire change requires updating this document and fixtures before release. Firmware handoff: `docs/FIRMWARE-AGENT-PROMPT.md`. No physical acceptance is implied by simulator/build results.
+
+## Additive extensions (2026-12-16, still `v:1`)
+
+Nothing here changes the version number; every addition is ignorable by older parties.
+
+- **Unknown event types.** The server accepts any `type` matching `^[a-z][a-z0-9_]{0,23}$`. Types it does not act on are acknowledged and logged once. The server live before this date (c6b4971) still refuses unknown types and unknown top-level request keys with 400, so firmware must not send either until that server is replaced; `test/contract.test.js` enforces this.
+- **Capabilities.** Firmware 0.4+ adds `state.caps`, an array of short strings. `led_state`: follows the declared LED. `server_url`: accepts `server_url` in the `config` command.
+- **Declared LED.** For a printer with `led_state`, every exchange reply carries
+  `desired: {led: {base: {effect,color,brightness,period_ms}, overlay: null | {id,effect,color,brightness,period_ms,until_ms}}}`
+  and the server sends no `led` commands to it. The printer applies `base` only when it differs from what it shows (a base change ends any overlay, as before) and starts an overlay once per `id`, for `until_ms - server_time_ms` from the same reply. A `null` overlay ends one the server started. The printer reports `state.led.overlay` with the id it last showed. Firmware without the capability keeps getting `led` commands and ignores `desired`.
+- **Server address.** The `config` command may carry `server_url` (an `https://` origin). Firmware with `server_url` opens a session against the new origin first, switches only when that succeeds and no job is running, and falls back to the previous origin after repeated failures.

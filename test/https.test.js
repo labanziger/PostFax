@@ -223,7 +223,7 @@ test('Range downloads, factory-reset keys, reboot recovery, maintenance boundary
   const maintenance=await fetch(r.base+'/api/internal/maintenance',{method:'POST',headers:{authorization:`Bearer ${r.config.workerSecret}`}});assert.equal(maintenance.status,200);
   await r.db.query("INSERT INTO maintenance_leases(name,owner,expires) VALUES('main','other',$1)",[Date.now()+60000]);
   assert.equal((await maintain(r.service)).skipped,true);
-  const health=await(await fetch(r.base+'/health')).json();assert.equal(health.ok,true);assert.equal(health.migration,'004-waves.sql');
+  const health=await(await fetch(r.base+'/health')).json();assert.equal(health.ok,true);assert.equal(health.migration,'005-declared-led.sql');
   // A cold start on the same database does not disturb anything.
   const cold=await createServerlessRuntime({...r.options});assert.ok(cold.app);
 });
@@ -268,9 +268,9 @@ test('An event type from newer firmware is acknowledged and logged once, not ref
   assert.equal(logs.length,1);
 });
 
-test('Waves give way to mail, come back after the print, and survive LED reconciliation',async t=>{
+for(const declared of [false,true])test(`Waves give way to mail, come back after the print, and survive LED reconciliation (${declared?'declared LED':'LED commands'})`,async t=>{
   const r=await setup(t),{db}=r,{alice,bob,b}=await friends(r);
-  const pb=new HttpsSlipSimulator(r.base,{id:'slip-112233445566',secret:'b'.repeat(32)});
+  const pb=new HttpsSlipSimulator(r.base,{id:'slip-112233445566',secret:'b'.repeat(32),declared});
   await pb.session();await pb.settle();await bob.request(`/api/devices/${pb.id}/adopt`,{});await pb.settle();
   // Send a slip, then wave right away (the button next to Stuur): the printer shows the
   // mail first and the app says so, instead of claiming a glow that never comes.
@@ -287,6 +287,13 @@ test('Waves give way to mail, come back after the print, and survive LED reconci
   // New mail while it glows: green wins again.
   await alice.request('/api/messages',{recipient_id:b.id,...bitmap()},201);await pb.settle();
   assert.equal(pb.led,'solid');assert.notEqual(pb.glow?.color,'#FF2E88');
+  if(declared){
+    // Declared: no LED command ever goes out, and a printer that drifted is corrected by
+    // the next reply without any reconciliation bookkeeping.
+    assert.equal(pb.ledCommands,0);
+    pb.led='off';await pb.exchange();assert.equal(pb.led,'solid');
+    return;
+  }
   // A stale LED report while a command is in flight is not "fixed" by resending the base
   // (that would end a glow on the real printer); with nothing in flight it still is.
   await db.query("UPDATE commands SET sent_at=$1 WHERE type='led'",[Date.now()]);
@@ -294,9 +301,9 @@ test('Waves give way to mail, come back after the print, and survive LED reconci
   await db.query("UPDATE commands SET sent_at=sent_at-60000 WHERE type='led'");
   await pb.settle();await pb.settle();assert.equal(pb.led,'solid','reconciled once nothing is in flight');
 });
-test('Waves: app wave lights a friend\'s printer, a short press waves back, a long press waves from the printer',async t=>{
+for(const declared of [false,true])test(`Waves: app wave lights a friend's printer, a short press waves back, a long press waves from the printer (${declared?'declared LED':'LED commands'})`,async t=>{
   const r=await setup(t),{db}=r,{alice,bob,a,b}=await friends(r);
-  const pa=new HttpsSlipSimulator(r.base,{id:'slip-0a0b0c0d0e0f',secret:'a'.repeat(32)}),pb=new HttpsSlipSimulator(r.base,{id:'slip-112233445566',secret:'b'.repeat(32)});
+  const pa=new HttpsSlipSimulator(r.base,{id:'slip-0a0b0c0d0e0f',secret:'a'.repeat(32),declared}),pb=new HttpsSlipSimulator(r.base,{id:'slip-112233445566',secret:'b'.repeat(32),declared});
   await pa.session();await pa.settle();await alice.request(`/api/devices/${pa.id}/adopt`,{});await pa.settle();
   await pb.session();await pb.settle();await bob.request(`/api/devices/${pb.id}/adopt`,{});await pb.settle();
   pa.glows.length=0;pb.glows.length=0;
@@ -329,4 +336,5 @@ test('Waves: app wave lights a friend\'s printer, a short press waves back, a lo
   await bob.request('/api/waves/seen',{});assert.ok((await bob.request('/api/waves')).filter(w=>w.direction==='in').every(w=>w.seen_at));
   await db.query('DELETE FROM relationships');
   await alice.request(`/api/friends/${b.id}/wave`,{},403);
+  if(declared)assert.equal(pa.ledCommands+pb.ledCommands,0,'declared printers never get LED commands');
 });

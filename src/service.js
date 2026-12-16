@@ -7,6 +7,8 @@ const now = () => Date.now();
 const printingStates = ['dispatched','accepted','printing'];
 const GREEN = '#00CC66', UNCLAIMED = '#FFFFFF', WAVE = '#FF2E88';
 export const WAVE_GLOW_MS = 180000;
+// Firmware 0.4+ reports caps in its state; `led_state` means it follows the declared LED.
+export const ledDeclared=d=>Array.isArray(d?.state?.caps)&&d.state.caps.includes('led_state');
 export const deviceAvailable = d => d?.online && Number(d.state_at)>=Number(d.connected_at) && now()-Number(d.state_at)<150000;
 export const deviceReady = d => deviceAvailable(d) && d.state.printer === 'idle' && d.state.paper !== 'out';
 const pair = (a,b) => [a,b].sort();
@@ -56,9 +58,12 @@ export class PostFaxService {
     const count=await tx.one("SELECT count(*)::int AS n FROM messages WHERE device_id=$1 AND kind='personal' AND state NOT IN ('printed','discarded')",[id]);
     const printing=await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing') LIMIT 1",[id]);
     const [effect,color]=!d.owner_id?['breathe',UNCLAIMED]:printing?['breathe',GREEN]:count.n?['solid',GREEN]:['off',GREEN];
-    const desired=`${effect}|${color}`;
-    if(d.desired_led!==desired)await tx.query('UPDATE devices SET desired_led=$2 WHERE id=$1',[id,desired]);
-    if(deviceAvailable(d) && d.last_led!==desired){
+    const desired=`${effect}|${color}`,changed=d.desired_led!==desired;
+    if(changed)await tx.query('UPDATE devices SET desired_led=$2,desired_led_at=$3 WHERE id=$1',[id,desired,now()]);
+    if(ledDeclared(d)){
+      // The poll reply carries the base (see declaredLed); only timed effects are recorded.
+      if(changed && effect==='off' && d.owner_id && d.designated)await this.glowWave(tx,d);
+    }else if(deviceAvailable(d) && d.last_led!==desired){
       await this.addCommand(tx,id,'led',{effect,color,brightness:200,period_ms:d.owner_id?2000:3500,duration_ms:0});
       // Deduplicate intents; state reconciliation clears last_led if delivery fails.
       await tx.query('UPDATE devices SET last_led=$2 WHERE id=$1',[id,desired]);
@@ -67,6 +72,17 @@ export class PostFaxService {
       if(effect==='off' && d.owner_id && d.designated)await this.glowWave(tx,d);
     }
     if(pulse && deviceAvailable(d))await this.addCommand(tx,id,'led',{effect:'pulse',color:GREEN,brightness:200,period_ms:1200,duration_ms:2400});
+  }
+  // What a `led_state` printer should show: the base, plus the newest timed effect (glow or
+  // pulse) made since the base last changed and not yet over. `until_ms` is server time;
+  // the printer compares it with `server_time_ms` from the same reply.
+  async declaredLed(d) {
+    const [effect,color=GREEN]=String(d.desired_led||'off').split('|');
+    const base={effect,color,brightness:200,period_ms:d.owner_id?2000:3500};
+    const c=await this.db.one("SELECT id,payload,created_at FROM commands WHERE device_id=$1 AND type='led' AND (payload->>'duration_ms')::bigint>0 AND created_at>=$2 ORDER BY created_at DESC,id DESC LIMIT 1",[d.id,Number(d.desired_led_at||0)]);
+    const until=c?Number(c.created_at)+Number(c.payload.duration_ms):0;
+    const overlay=until>now()?{id:c.id,effect:c.payload.effect,color:c.payload.color,brightness:c.payload.brightness,period_ms:c.payload.period_ms,until_ms:until}:null;
+    return {base,overlay};
   }
   async createRender(user,blocks) {
     const rendered=await renderComposition(blocks,user.username), item=await this.storage.put(rendered);
@@ -437,7 +453,7 @@ export class PostFaxService {
         // HTTP has an explicit per-boot identity and 64-bit monotonic uptime. A late
         // timed-out request may arrive after a newer request on another instance.
         if(context.httpBootId && payload.uptime_ms<Number(d.last_uptime))return;
-        if(context.httpBootId&&payload.led?.effect){
+        if(context.httpBootId&&payload.led?.effect&&!ledDeclared({state:payload})){
           const [effect,color=GREEN]=String(d.desired_led||'off').split('|');
           // The state snapshot can trail the commands by a second or two, so a mismatch only
           // counts once no LED command is queued or was sent in the last 10 seconds.
@@ -551,9 +567,11 @@ export class PostFaxService {
           const eligible=await tx.one("SELECT j.id FROM jobs j JOIN batches b ON b.id=j.batch_id WHERE j.id=$1 AND j.state='dispatched' AND b.state='active'",[c.job_id]);
           if(!eligible){await tx.query("UPDATE commands SET state='cancelled',error='job_not_deliverable' WHERE id=$1",[c.id]);continue;}
         }
+        const d=devices.find(d=>d.id===c.device_id);
+        // A `led_state` printer gets its LED in the poll reply; the command is only a record.
+        if(c.type==='led' && ledDeclared(d)){await tx.query("UPDATE commands SET state='completed',error='declared' WHERE id=$1",[c.id]);continue;}
         const count=counts.get(c.device_id)||0;
         if(count>=4)continue;
-        const d=devices.find(d=>d.id===c.device_id);
         if(!deviceAvailable(d))continue;
         counts.set(c.device_id,count+1);
         // Persist before any network operation. Never replay a 'sending' print intent.

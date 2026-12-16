@@ -4,6 +4,7 @@ import {randomBytes} from 'node:crypto';
 import {hash, passwordHash, passwordMatches, requireThat, AppError} from './security.js';
 import {durableLimiter} from './rate-limit.js';
 import {upkeep} from './maintenance.js';
+import {ledDeclared} from './service.js';
 
 const hex=z.string().regex(/^[a-f0-9]{32}$/),deviceId=z.string().regex(/^slip-[a-f0-9]{12}$/);
 // Event types this server acts on. Any other well-formed type is acknowledged and logged
@@ -112,7 +113,12 @@ export class DeviceHttpService {
       await this.service.flushDeletions();
       // Poll faster while something is happening on this printer.
       const busy=commands.length>0 || !!(await this.db.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('authorized','dispatched','accepted','printing') UNION ALL SELECT id FROM ota_deployments WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed','uncertain') LIMIT 1",[id]));
-      return {v:1,acknowledged_events:acknowledged,commands,next_poll_ms:busy?3000:(this.config.pollMs??15000),server_time_ms:Date.now()};
+      const reply={v:1,acknowledged_events:acknowledged,commands,next_poll_ms:busy?3000:(this.config.pollMs??15000)};
+      // Printers with the `led_state` capability get the LED they should show, every poll.
+      const device=await this.db.one('SELECT * FROM devices WHERE id=$1',[id]);
+      if(ledDeclared(device))reply.desired={led:await this.service.declaredLed(device)};
+      reply.server_time_ms=Date.now();
+      return reply;
     }finally{await this.service.flushLogs();}
   }
 }

@@ -60,3 +60,28 @@ test('Prior-boot terminal identity can be acknowledged without becoming a button
   assert.equal(retry.ts, fixtures.button.ts);
   assert.equal(retry.queued, true);
 });
+
+// Firmware 0.4 (`led_state` capability): the reply may declare the LED. Old firmware ignores
+// the key; new firmware applies the base only when it changed and each overlay id once.
+export function validateDesired(desired) {
+  const led = desired.led, color = /^#[0-9A-F]{6}$/i;
+  assert.equal(typeof led.base.effect, 'string');
+  assert.match(led.base.color, color);
+  if (led.overlay) {
+    assert.equal(typeof led.overlay.id, 'string');
+    assert.ok(led.overlay.id.length > 0 && led.overlay.id.length <= 40);
+    assert.match(led.overlay.color, color);
+    assert.ok(Number.isSafeInteger(led.overlay.until_ms));
+  }
+  return desired;
+}
+
+test('A declared LED fits the reply limits and keeps the response valid for old firmware', () => {
+  const sent = [];
+  const desired = {led: {base: {effect: 'solid', color: '#00CC66', brightness: 200, period_ms: 2000},
+    overlay: {id: '3b0c2f9e-1d2a-4c55-9a51-6f0e8d1b2c3d', effect: 'breathe', color: '#FF2E88', brightness: 255, period_ms: 1400, until_ms: 1800000180000}}};
+  const response = {v: 1, acknowledged_events: [], commands: [fixtures.led, fixtures.led, fixtures.led, fixtures.led], next_poll_ms: 3000, desired, server_time_ms: 1800000000000};
+  validateExchange(response, sent);
+  validateDesired(response.desired);
+  validateDesired({led: {base: {effect: 'off', color: '#00CC66', brightness: 200, period_ms: 2000}, overlay: null}});
+});
