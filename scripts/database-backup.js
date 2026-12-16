@@ -44,7 +44,9 @@ export async function verifySnapshot(snapshot,config){
 }
 async function main(){
   await mkdir('data/backups',{recursive:true});let key;
-  try{key=await readFile('data/backups/restore-key.bin');}catch(error){if(error.code!=='ENOENT')throw error;key=randomBytes(32);await writeFile('data/backups/restore-key.bin',key,{mode:0o600,flag:'wx'});}
+  // CI passes the key as BACKUP_KEY (32 bytes, base64); locally it lives next to the backups.
+  if(process.env.BACKUP_KEY){key=Buffer.from(process.env.BACKUP_KEY,'base64');if(key.length!==32)throw new Error('BACKUP_KEY must be 32 bytes in base64');}
+  else try{key=await readFile('data/backups/restore-key.bin');}catch(error){if(error.code!=='ENOENT')throw error;key=randomBytes(32);await writeFile('data/backups/restore-key.bin',key,{mode:0o600,flag:'wx'});}
   const config=databaseConfigFromEnv(),snapshot=await snapshotDatabase(config),encrypted=encryptBackup(snapshot,key),restored=decryptBackup(encrypted,key);
   await verifySnapshot(restored,config);
   const name='postfax-'+Date.now()+'.pfbak';await writeFile('data/backups/'+name,encrypted,{mode:0o600});

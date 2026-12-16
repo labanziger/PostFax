@@ -1,0 +1,53 @@
+# Encrypted database backup every three days. It also counts as activity, so the free
+# Supabase project is not paused while both printers are switched off.
+#
+# Needs two repository secrets (Settings → Secrets and variables → Actions):
+#   DATABASE_URL  the Supabase session-pooler URI (port 5432), as in Vercel
+#   BACKUP_KEY    32 random bytes in base64: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`
+# Optional: SUPABASE_URL and SUPABASE_SECRET_KEY to include slip images and firmware.
+# Without the two required secrets the job skips. Keep BACKUP_KEY somewhere safe:
+# without it a backup cannot be read. The artifact is encrypted, because artifacts of a
+# public repository can be downloaded by anyone.
+name: Backup
+
+on:
+  schedule:
+    - cron: '17 3 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+    steps:
+      - name: Secrets present?
+        id: check
+        run: |
+          if [ -n "$DATABASE_URL" ] && [ -n "$BACKUP_KEY" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; echo "::notice::Backup skipped: set the DATABASE_URL and BACKUP_KEY secrets."; fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.run == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.run == 'true'
+        with:
+          node-version: 24
+          cache: npm
+      - if: steps.check.outputs.run == 'true'
+        run: npm ci --omit=dev --no-audit --no-fund
+      - name: Back up and verify a restore
+        if: steps.check.outputs.run == 'true'
+        run: node scripts/database-backup.js
+      - uses: actions/upload-artifact@v4
+        if: steps.check.outputs.run == 'true'
+        with:
+          name: postfax-backup-${{ github.run_id }}
+          path: data/backups/*.pfbak
+          retention-days: 14
+          if-no-files-found: error

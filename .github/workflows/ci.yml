@@ -1,0 +1,59 @@
+# Runs on every push and pull request. Vercel still deploys main on its own, so this
+# does not block a deploy: a red run means "don't trust what main just shipped".
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: App tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the upgrade check reads the live release from history
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Syntax check
+        run: npm run check
+      - name: Tests
+        run: npm test
+      - name: Firmware protocol harness
+        run: node --test firmware/test/https-harness.mjs
+      - name: Migrations upgrade the live release's database
+        run: node scripts/migration-upgrade-check.js c6b4971
+
+  firmware:
+    name: Firmware build (C3 + S3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            firmware/.platformio
+            ~/.cache/pip
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
+      - run: pip install platformio==6.1.18
+      - name: Build both boards
+        run: pio run -e c3 -e s3
