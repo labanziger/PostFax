@@ -236,6 +236,18 @@ test('Wire fixtures from the v1 contract are still accepted',async t=>{
   const batch=randomUUID();assert.ok(batch);
 });
 
+test('An event type from newer firmware is acknowledged and logged once, not refused',async t=>{
+  const r=await setup(t),sim=new HttpsSlipSimulator(r.base,{id:'slip-0000000000f1',secret:'f1'.repeat(16)});
+  await sim.session();await sim.settle();
+  const event=sim.event({type:'future_thing',detail:1});
+  await sim.settle();
+  assert.equal(sim.pending.length,0,'acknowledged');
+  sim.pending.push({...event});// a retransmission after a lost reply
+  await sim.settle();
+  const logs=await r.db.rows("SELECT message FROM device_logs WHERE device_id=$1 AND message LIKE '%future_thing%'",['slip-0000000000f1']);
+  assert.equal(logs.length,1);
+});
+
 test('Waves give way to mail, come back after the print, and survive LED reconciliation',async t=>{
   const r=await setup(t),{db}=r,{alice,bob,b}=await friends(r);
   const pb=new HttpsSlipSimulator(r.base,{id:'slip-112233445566',secret:'b'.repeat(32)});

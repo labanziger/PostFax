@@ -5,12 +5,15 @@ import {hash, passwordHash, passwordMatches, requireThat, AppError} from './secu
 import {durableLimiter} from './rate-limit.js';
 
 const hex=z.string().regex(/^[a-f0-9]{32}$/),deviceId=z.string().regex(/^slip-[a-f0-9]{12}$/);
-const eventSchema=z.object({v:z.literal(1),type:z.enum(['button','ack','job','ota']),seq:z.number().int().safe().positive(),uptime_ms:z.number().int().safe().nonnegative(),ts:z.number().int().safe().optional(),boot_id:hex.optional()}).passthrough();
-const sessionSchema=z.object({v:z.literal(1),device_id:deviceId,secret:hex,boot_id:hex}).passthrough();
+// Event types this server acts on. Any other well-formed type is acknowledged and logged
+// once, so newer firmware never gets a whole poll refused for one event it adds.
+export const KNOWN_EVENTS=['button','ack','job','ota'];
+const eventSchema=z.object({v:z.literal(1),type:z.string().regex(/^[a-z][a-z0-9_]{0,23}$/),seq:z.number().int().safe().positive(),uptime_ms:z.number().int().safe().nonnegative(),ts:z.number().int().safe().optional(),boot_id:hex.optional()}).passthrough();
+export const sessionSchema=z.object({v:z.literal(1),device_id:deviceId,secret:hex,boot_id:hex}).passthrough();
 // Device log lines (firmware 0.3+): plain strings or {m, l: i|w|e, t: epoch ms}.
 const logLine=z.union([z.string().max(400),z.object({m:z.string().max(400),l:z.enum(['i','w','e']).optional(),t:z.number().int().safe().optional()}).passthrough()]);
 // Unknown fields are tolerated so newer firmware never locks itself out of an older server.
-const exchangeSchema=z.object({v:z.literal(1),boot_id:hex,request_id:hex,state:z.object({v:z.literal(1),device_id:deviceId,uptime_ms:z.number().int().safe().nonnegative(),printer:z.enum(['idle','busy']),paper:z.enum(['ok','near_end','out','unknown'])}).passthrough(),events:z.array(eventSchema).max(8),logs:z.array(logLine).max(60).optional()}).passthrough();
+export const exchangeSchema=z.object({v:z.literal(1),boot_id:hex,request_id:hex,state:z.object({v:z.literal(1),device_id:deviceId,uptime_ms:z.number().int().safe().nonnegative(),printer:z.enum(['idle','busy']),paper:z.enum(['ok','near_end','out','unknown'])}).passthrough(),events:z.array(eventSchema).max(8),logs:z.array(logLine).max(60).optional()}).passthrough();
 const levels={i:'info',w:'warn',e:'error'};
 
 export class DeviceHttpService {
@@ -93,7 +96,10 @@ export class DeviceHttpService {
         const staleButton=event.type==='button' && (oldBoot || event.queued!==false || event.age_ms!==0 || !Number.isSafeInteger(event.ts) || event.ts<now-10000 || event.ts>now+5000);
         const oldNonterminal=oldBoot && !(event.type==='job' && ['printed','failed'].includes(event.status)) && !(event.type==='ota'&&['success','rolled_back','failed'].includes(event.status));
         const eventKey=hash(`https:${id}:${origin}:${event.seq}`);
-        if(staleButton||oldNonterminal){
+        if(!KNOWN_EVENTS.includes(event.type)){
+          const fresh=await this.db.one('INSERT INTO events(event_key,device_id,type,seq,boot_epoch,received_at) SELECT $1,id,$2,$3,boot_epoch,$4 FROM devices WHERE id=$5 ON CONFLICT DO NOTHING RETURNING event_key',[eventKey,event.type,event.seq,now,id]);
+          if(fresh)this.service.log(id,'info',`Onbekend event "${event.type}" van nieuwere firmware genegeerd.`);
+        }else if(staleButton||oldNonterminal){
           const fresh=await this.db.one('INSERT INTO events(event_key,device_id,type,seq,boot_epoch,received_at) SELECT $1,id,$2,$3,boot_epoch,$4 FROM devices WHERE id=$5 ON CONFLICT DO NOTHING RETURNING event_key',[eventKey,event.type,event.seq,now,id]);
           if(fresh && event.type==='button')this.service.log(id,'info',`Oude knopdruk (${event.press||'?'}) genegeerd: ${event.queued?'tijdens offline':'te laat aangekomen of klok onjuist'}.`);
         }else await this.service.receive(id,'event',event,false,{httpBootId:data.boot_id,eventKey});
