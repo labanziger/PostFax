@@ -125,6 +125,19 @@ Only `free_heap` was reported. What decides whether a TLS handshake succeeds is 
 ### L7. Text slips print non-ASCII characters as `?`. Won't fix.
 `printer.cpp:76-84`: only the local setup slip prints plain text. Everything from the cloud is a bitmap.
 
+## Server side, found while testing
+
+### S1. The LED reconcile threw away pulses and wave glows. Fixed on the server.
+`service.js`, state handling: when the LED the printer reports differs from the one the server wants, the server assumes a command was lost. It then cancels every queued LED command and resends the base colour.
+
+That mismatch is normal right after a change: the command is still queued, and the printer's snapshot trails by up to a second (L2 made that window a little wider). So the new-mail pulse was nearly always thrown away. A wave sent together with a slip never glowed, while the app said it did. On a real printer a resent base colour also ends a glow that is already running.
+
+Now the server only reconciles when no LED command is queued or was sent in the last 10 seconds. A lost command is still corrected, just up to 10 seconds later. This works for every firmware version.
+
+Waves now also give way to mail. While post waits or prints, the printer stays green and a short press prints. Once the post is out, an unanswered wave glows again for what is left of its three minutes. The app says which of the two the friend will see.
+
+A firmware-side improvement, not done: rebuild the snapshot as soon as the LED changes, the same way it already does for paper and busy.
+
 ## Holds up well
 
 - **One TLS session at a time** (`TlsLock`), shared by polls, chunks and OTA.

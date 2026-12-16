@@ -82,6 +82,7 @@ De HTTPS-firmware en gedeelde contractfixtures staan in [firmware/](firmware/REA
 - **Twee keer drukken** print alles wat wacht.
 - **Lang drukken (2 tellen)** zwaait naar de vriend met wie je het laatst contact had. De printer van die vriend gloeit dan drie minuten roze, en de app laat een roze scherm zien met "… zwaait naar je".
 - **Kort drukken terwijl je printer roze gloeit** (en er geen post wacht) zwaait terug.
+- **Post gaat voor.** Wacht er post of wordt er geprint, dan blijft de printer groen en print een korte druk. Is de post eruit en is het nog geen drie minuten na de zwaai, dan gloeit hij alsnog roze.
 - **5 tellen vasthouden** opent de wifi-hotspot.
 
 Je kunt ook zwaaien vanuit de app: met 👋 op de vriendenkaart of naast de verstuurknop.

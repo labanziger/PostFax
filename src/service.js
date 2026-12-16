@@ -82,6 +82,9 @@ export class PostFaxService {
       await this.addCommand(tx,id,'led',{effect,color,brightness:200,period_ms:d.owner_id?2000:3500,duration_ms:0});
       // Deduplicate intents; state reconciliation clears last_led if delivery fails.
       await tx.query('UPDATE devices SET last_led=$2 WHERE id=$1',[id,desired]);
+      // A base command ends any glow on the printer. Once the mail is out, an unanswered
+      // wave glows again for what is left of its three minutes.
+      if(effect==='off' && d.owner_id && d.designated)await this.glowWave(tx,d);
     }
     if(pulse && deviceAvailable(d))await this.addCommand(tx,id,'led',{effect:'pulse',color:GREEN,brightness:200,period_ms:1200,duration_ms:2400});
   }
@@ -316,7 +319,10 @@ export class PostFaxService {
     if(recent.burst || recent.hour>=60)return {ok:false,reason:'too_fast'};
     const target=await tx.one('SELECT * FROM devices WHERE owner_id=$1 AND designated=TRUE ORDER BY created_at LIMIT 1',[toId]);
     const delivered=deviceAvailable(target);
-    if(delivered)await this.addCommand(tx,target.id,'led',{effect:'breathe',color:WAVE,brightness:255,period_ms:1400,duration_ms:WAVE_GLOW_MS});
+    // Mail beats waves: while post waits or prints, the printer keeps showing green (and a
+    // press prints). led() lights the glow once the base goes back to off.
+    const later=delivered && String(target.desired_led||'off').split('|')[0]!=='off';
+    if(delivered && !later)await this.addCommand(tx,target.id,'led',{effect:'breathe',color:WAVE,brightness:255,period_ms:1400,duration_ms:WAVE_GLOW_MS});
     // Answering ends the glow of their wave on your own printer: a short pink pulse replaces it.
     const glowing=await this.unansweredWave(tx,fromId,toId);
     await tx.query('UPDATE waves SET seen_at=$3 WHERE from_user=$1 AND to_user=$2 AND seen_at IS NULL',[toId,fromId,now()]);
@@ -327,14 +333,14 @@ export class PostFaxService {
     const [from,to]=await Promise.all([tx.one('SELECT username FROM users WHERE id=$1',[fromId]),tx.one('SELECT username FROM users WHERE id=$1',[toId])]);
     if(target)this.log(target.id,'info',`Zwaai van @${from?.username||'?'}${delivered?'':' (printer offline: alleen in de app)'}.`);
     if(own && via!=='app')this.log(own.id,'info',`Knop: ${via==='button_reply'?'teruggezwaaid':'gezwaaid'} naar @${to?.username||'?'}${delivered?'':' (die printer is offline)'}.`);
-    return {ok:true,id,delivered,printer:!!target};
+    return {ok:true,id,delivered,later,printer:!!target};
   }
   async wave(fromId,toId) {
     const result=await this.db.tx(tx=>this.waveTx(tx,fromId,toId,'app'));
     await this.flushLogs();
     requireThat(result.reason!=='not_friends',403,'Je kunt alleen naar vrienden zwaaien.');
     requireThat(result.ok,429,'Rustig aan, je zwaaide net al.');
-    return {delivered:result.delivered,printer:result.printer};
+    return {delivered:result.delivered,later:result.later,printer:result.printer};
   }
   // Long press: wave to the friend you were most recently in touch with.
   async waveFromButton(tx,device) {
@@ -350,9 +356,16 @@ export class PostFaxService {
   }
   // The newest wave to `userId` that still glows on their printer and was not answered.
   async unansweredWave(tx,userId,fromId=null) {
-    return tx.one(`SELECT w.from_user FROM waves w WHERE w.to_user=$1 AND w.delivered=TRUE AND w.created_at>$2 AND ($3::text IS NULL OR w.from_user=$3)
+    return tx.one(`SELECT w.from_user,w.created_at FROM waves w WHERE w.to_user=$1 AND w.delivered=TRUE AND w.created_at>$2 AND ($3::text IS NULL OR w.from_user=$3)
       AND NOT EXISTS (SELECT 1 FROM waves r WHERE r.from_user=w.to_user AND r.to_user=w.from_user AND r.created_at>=w.created_at)
       ORDER BY w.created_at DESC LIMIT 1`,[userId,now()-WAVE_GLOW_MS,fromId]);
+  }
+  // Relight the glow of an unanswered wave for the time it has left.
+  async glowWave(tx,device) {
+    const wave=await this.unansweredWave(tx,device.owner_id);
+    const left=wave?Number(wave.created_at)+WAVE_GLOW_MS-now():0;
+    if(left<5000)return;
+    await this.addCommand(tx,device.id,'led',{effect:'breathe',color:WAVE,brightness:255,period_ms:1400,duration_ms:left});
   }
   // Short press within the glow of an unanswered wave: wave back.
   async waveBack(tx,device) {
@@ -446,7 +459,10 @@ export class PostFaxService {
         if(context.httpBootId && payload.uptime_ms<Number(d.last_uptime))return;
         if(context.httpBootId&&payload.led?.effect){
           const [effect,color=GREEN]=String(d.desired_led||'off').split('|');
-          if(payload.led.effect!==effect || (effect!=='off' && payload.led.color && String(payload.led.color).toUpperCase()!==color)){
+          // The state snapshot can trail the commands by a second or two, so a mismatch only
+          // counts once no LED command is queued or was sent in the last 10 seconds.
+          const mismatch=payload.led.effect!==effect || (effect!=='off' && payload.led.color && String(payload.led.color).toUpperCase()!==color);
+          if(mismatch && !(await tx.one("SELECT id FROM commands WHERE device_id=$1 AND type='led' AND (state='queued' OR (state IN ('sending','acked') AND sent_at>$2)) LIMIT 1",[deviceId,now()-10000]))){
             // LED operations are idempotent and can be reconciled after a lost response.
             await tx.query("UPDATE commands SET state='cancelled',error='led_reconciled' WHERE device_id=$1 AND type='led' AND state IN ('queued','sending')",[deviceId]);
             await tx.query('UPDATE devices SET last_led=NULL WHERE id=$1',[deviceId]);

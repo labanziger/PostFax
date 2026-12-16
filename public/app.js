@@ -146,7 +146,7 @@ function queueItem(m) {
     <div class="actions">${active ? badge(['blue','Wordt geprint']) : `<button class="button small" data-action="resolve" data-kind="print" data-id="${m.id}">Print nu</button><button class="link-button" data-action="resolve" data-kind="discard" data-id="${m.id}">Weggooien</button>`}</div></li>`;
 }
 function deviceCard(d) {
-  const pending = d.queue.filter(m => m.state === 'pending').length, glow = d.designated && d.online ? glowingWave() : null;
+  const pending = d.queue.filter(m => m.state === 'pending').length, glow = d.designated && d.online && ledIdle(d) ? glowingWave() : null;
   const led = glow ? {effect:'breathe', color:'#FF2E88', label:'Roze: er wordt naar je gezwaaid'} : ledInfo(d.desired_led), off = d.online ? '' : 'disabled';
   return `<article class="device-card">${glow ? `<div class="glow-note"><span class="led-dot breathe" style="--led:#FF2E88"></span><span><strong>${esc(firstName(glow))} zwaait.</strong> Je printer gloeit roze. Druk kort op de knop om terug te zwaaien.</span></div>` : ''}
     <div class="device-head"><span class="led-dot big ${esc(led.effect)}" style="--led:${esc(led.color)}" title="${esc(led.label)}"></span>
@@ -187,6 +187,8 @@ function addPrinterHtml(code) {
       <li>Na het verbinden ademt de led wit en print hij een koppelbon. Je printer verschijnt dan hierboven.</li>
     </ol></details>`;
 }
+// Mail beats waves: the printer only glows pink while it has no post waiting or printing.
+const ledIdle = d => String(d.desired_led || 'off').split('|')[0] === 'off';
 // The newest wave to me that still glows on my printer (3 min) and that I did not answer.
 function glowingWave() {
   for (const w of state.waves) {
@@ -278,12 +280,12 @@ function checkWaves() {
 function showWave(w) {
   state.shownWaves.add(w.id);
   const friend = state.friends.find(f => f.id === w.friend_id) || w, name = esc(firstName(w));
-  const dialog = $('#wave-dialog');
+  const mine = state.devices.find(d => d.designated), dialog = $('#wave-dialog');
   dialog.innerHTML = `<div class="wave-stage">
     <div class="wave-face"><div class="wave-rings" aria-hidden="true"><span></span><span></span><span></span></div>${avatar(friend, true)}<span class="wave-hand" aria-hidden="true">👋</span></div>
     <span class="eyebrow">ZWAAI · ${esc(ago(w.created_at))}</span>
     <h2 id="wave-title">${name} zwaait<br>naar je.</h2>
-    <p>${w.via === 'app' ? 'Vanuit de app.' : 'Met de knop op de printer.'}${w.delivered ? ' Je printer gloeit nu roze. Kort op de knop drukken zwaait ook terug.' : ''}</p>
+    <p>${w.via === 'app' ? 'Vanuit de app.' : 'Met de knop op de printer.'}${!w.delivered ? '' : mine?.online && !ledIdle(mine) ? ' Je printer laat eerst je post zien en gloeit daarna roze.' : ' Je printer gloeit nu roze. Kort op de knop drukken zwaait ook terug.'}</p>
     <div class="actions"><button class="button wave-back" data-action="wave-back" data-id="${esc(w.friend_id)}" data-name="${name}"><span aria-hidden="true">👋</span> Zwaai terug</button><button class="link-button" data-action="wave-close">Later</button></div></div>`;
   dialog.showModal();
   buzz([60, 80, 60, 80, 140]);
@@ -292,7 +294,7 @@ async function waveTo(button, id, name, quiet = false) {
   const result = await api(`/api/friends/${id}/wave`, {});
   burst(button);
   buzz(30);
-  if (!quiet) toast(result.delivered ? `Gezwaaid! De printer van ${name} gloeit nu roze.` : `Gezwaaid! ${name} ziet het in de app${result.printer ? ' (de printer is offline)' : ''}.`, 'party');
+  if (!quiet) toast(result.later ? `Gezwaaid! De printer van ${name} laat eerst de post zien en gloeit daarna roze.` : result.delivered ? `Gezwaaid! De printer van ${name} gloeit nu roze.` : `Gezwaaid! ${name} ziet het in de app${result.printer ? ' (de printer is offline)' : ''}.`, 'party');
   state.waves = await api('/api/waves');
   shell();
   patch('#friends-content', friendsContent());

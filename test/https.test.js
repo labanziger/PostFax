@@ -8,6 +8,7 @@ import path from 'node:path';
 import jsQR from 'jsqr';
 import {openDatabase} from '../src/db.js';
 import {RasterStorage,unpackRaster} from '../src/raster.js';
+import {WAVE_GLOW_MS} from '../src/service.js';
 import {createServerlessRuntime} from '../src/serverless.js';
 import {DeviceHttpService} from '../src/device-http.js';
 import {HttpsSlipSimulator} from '../src/https-simulator.js';
@@ -235,6 +236,32 @@ test('Wire fixtures from the v1 contract are still accepted',async t=>{
   const batch=randomUUID();assert.ok(batch);
 });
 
+test('Waves give way to mail, come back after the print, and survive LED reconciliation',async t=>{
+  const r=await setup(t),{db}=r,{alice,bob,b}=await friends(r);
+  const pb=new HttpsSlipSimulator(r.base,{id:'slip-112233445566',secret:'b'.repeat(32)});
+  await pb.session();await pb.settle();await bob.request(`/api/devices/${pb.id}/adopt`,{});await pb.settle();
+  // Send a slip, then wave right away (the button next to Stuur): the printer shows the
+  // mail first and the app says so, instead of claiming a glow that never comes.
+  await alice.request('/api/messages',{recipient_id:b.id,...bitmap()},201);
+  assert.deepEqual(await alice.request(`/api/friends/${b.id}/wave`,{}),{delivered:true,later:true,printer:true});
+  await pb.settle();
+  assert.equal(pb.led,'solid');assert.notEqual(pb.glow?.color,'#FF2E88');
+  // The press prints the mail (it does not wave back); with the queue empty the glow
+  // returns for the rest of its three minutes.
+  const printed=pb.printed.length;await pb.press('short');await pb.settle();
+  assert.equal(pb.printed.length,printed+1);assert.equal(pb.led,'off');
+  assert.equal(pb.glow?.color,'#FF2E88');assert.ok(pb.glow.duration_ms>5000 && pb.glow.duration_ms<=WAVE_GLOW_MS);
+  assert.equal((await db.one("SELECT count(*)::int AS n FROM waves WHERE from_user=$1",[b.id])).n,0,'printing did not wave back');
+  // New mail while it glows: green wins again.
+  await alice.request('/api/messages',{recipient_id:b.id,...bitmap()},201);await pb.settle();
+  assert.equal(pb.led,'solid');assert.notEqual(pb.glow?.color,'#FF2E88');
+  // A stale LED report while a command is in flight is not "fixed" by resending the base
+  // (that would end a glow on the real printer); with nothing in flight it still is.
+  await db.query("UPDATE commands SET sent_at=$1 WHERE type='led'",[Date.now()]);
+  pb.led='off';await pb.settle();assert.equal(pb.led,'off','in flight: left alone');
+  await db.query("UPDATE commands SET sent_at=sent_at-60000 WHERE type='led'");
+  await pb.settle();await pb.settle();assert.equal(pb.led,'solid','reconciled once nothing is in flight');
+});
 test('Waves: app wave lights a friend\'s printer, a short press waves back, a long press waves from the printer',async t=>{
   const r=await setup(t),{db}=r,{alice,bob,a,b}=await friends(r);
   const pa=new HttpsSlipSimulator(r.base,{id:'slip-0a0b0c0d0e0f',secret:'a'.repeat(32)}),pb=new HttpsSlipSimulator(r.base,{id:'slip-112233445566',secret:'b'.repeat(32)});
@@ -242,7 +269,7 @@ test('Waves: app wave lights a friend\'s printer, a short press waves back, a lo
   await pb.session();await pb.settle();await bob.request(`/api/devices/${pb.id}/adopt`,{});await pb.settle();
   pa.glows.length=0;pb.glows.length=0;
   // Alice waves from the app: Bob's printer glows pink for minutes; Bob sees it in the app.
-  assert.deepEqual(await alice.request(`/api/friends/${b.id}/wave`,{}),{delivered:true,printer:true});
+  assert.deepEqual(await alice.request(`/api/friends/${b.id}/wave`,{}),{delivered:true,later:false,printer:true});
   await alice.request(`/api/friends/${b.id}/wave`,{},429);
   await pb.settle();
   assert.equal(pb.glows.length,1);assert.equal(pb.glows[0].color,'#FF2E88');assert.ok(pb.glows[0].duration_ms>=60000);
