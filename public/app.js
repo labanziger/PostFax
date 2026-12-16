@@ -48,14 +48,16 @@ function shell() {
   const waved = state.waves.some(w => w.direction === 'in' && !w.seen_at);
   const nav = user ? [['/send','Stuur','send'], ['/friends','Vrienden','friends', incoming, waved], ['/sent','Verzonden','sent'], ['/printer','Printer','printer', waiting || (state.devices.length ? 0 : '!')], ...(state.session.admin ? [['/admin','Beheer','admin']] : [])] : [];
   const link = ([href, label, icon, count, dot], cls) => `<a href="${href}" data-route class="${cls}" ${current === href ? 'aria-current="page"' : ''}>${cls === 'tab' ? icons[icon] : ''}<span>${label}</span>${count ? `<span class="count">${esc(count)}</span>` : dot ? '<span class="wave-dot" title="Iemand zwaaide naar je"></span>' : ''}</a>`;
-  $('#site-header').innerHTML = `<div class="masthead">
+  patch('#site-header', `<div class="masthead">
     <a href="/" data-route class="brand" aria-label="PostFax">POSTFAX<small>THE INTERNET, ON PAPER.</small></a>
     <nav class="main-nav" aria-label="Hoofdnavigatie">${nav.map(n => link(n, 'nav')).join('')}</nav>
     ${user ? `<a href="/account" data-route class="account-link" aria-label="Account">${avatar(user)}<span class="account-name">@${esc(user.username)}</span></a>` : '<a href="/account" data-route class="button small">Inloggen</a>'}
-  </div>`;
-  $('#tabbar').innerHTML = user ? nav.map(n => link(n, 'tab')).join('') : '';
+  </div>`);
+  // patch() skips identical markup: polls call shell() every few seconds, and replacing
+  // the tab bar mid-tap would swallow the tap on a phone.
+  patch('#tabbar', user ? nav.map(n => link(n, 'tab')).join('') : '');
   document.body.classList.toggle('has-tabbar', !!user);
-  $('#site-footer').innerHTML = `<a href="/" data-route class="brand">POSTFAX</a><p>Make friends. Send paper.<br>Geen feed. Geen likes. Gewoon post.</p>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}`;
+  patch('#site-footer', `<a href="/" data-route class="brand">POSTFAX</a><p>Make friends. Send paper.<br>Geen feed. Geen likes. Gewoon post.</p>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}`);
 }
 const pageTop = (kicker, title, copy) => `<div class="page-top"><div><span class="eyebrow">${kicker}</span><h1>${title}</h1></div>${copy ? `<p>${copy}</p>` : ''}</div>`;
 
@@ -285,7 +287,7 @@ function showWave(w) {
     <div class="wave-face"><div class="wave-rings" aria-hidden="true"><span></span><span></span><span></span></div>${avatar(friend, true)}<span class="wave-hand" aria-hidden="true">👋</span></div>
     <span class="eyebrow">ZWAAI · ${esc(ago(w.created_at))}</span>
     <h2 id="wave-title">${name} zwaait<br>naar je.</h2>
-    <p>${w.via === 'app' ? 'Vanuit de app.' : 'Met de knop op de printer.'}${!w.delivered ? '' : mine?.online && !ledIdle(mine) ? ' Je printer laat eerst je post zien en gloeit daarna roze.' : ' Je printer gloeit nu roze. Kort op de knop drukken zwaait ook terug.'}</p>
+    <p>${w.via === 'app' ? 'Vanuit de app.' : 'Met de knop op de printer.'}${!w.delivered ? '' : mine?.online && !ledIdle(mine) ? ' Je printer laat eerst je post zien. Print je die binnen drie minuten, dan gloeit hij daarna nog even roze.' : ' Je printer gloeit nu roze. Kort op de knop drukken zwaait ook terug.'}</p>
     <div class="actions"><button class="button wave-back" data-action="wave-back" data-id="${esc(w.friend_id)}" data-name="${name}"><span aria-hidden="true">👋</span> Zwaai terug</button><button class="link-button" data-action="wave-close">Later</button></div></div>`;
   dialog.showModal();
   buzz([60, 80, 60, 80, 140]);
@@ -294,7 +296,7 @@ async function waveTo(button, id, name, quiet = false) {
   const result = await api(`/api/friends/${id}/wave`, {});
   burst(button);
   buzz(30);
-  if (!quiet) toast(result.later ? `Gezwaaid! De printer van ${name} laat eerst de post zien en gloeit daarna roze.` : result.delivered ? `Gezwaaid! De printer van ${name} gloeit nu roze.` : `Gezwaaid! ${name} ziet het in de app${result.printer ? ' (de printer is offline)' : ''}.`, 'party');
+  if (!quiet) toast(result.later ? `Gezwaaid! De printer van ${name} laat eerst de post zien. Wordt die binnen drie minuten geprint, dan gloeit hij daarna nog even roze.` : result.delivered ? `Gezwaaid! De printer van ${name} gloeit nu roze.` : `Gezwaaid! ${name} ziet het in de app${result.printer ? ' (de printer is offline)' : ''}.`, 'party');
   state.waves = await api('/api/waves');
   shell();
   patch('#friends-content', friendsContent());
