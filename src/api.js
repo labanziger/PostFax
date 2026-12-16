@@ -18,7 +18,7 @@ import { deviceAvailable,deviceReady,resetReasons } from './service.js';
 import { productionProblems } from './config.js';
 import { DevPrinter } from './dev-printer.js';
 import {deviceHttpRouter} from './device-http.js';
-import {maintenanceRouter} from './maintenance.js';
+import {maintenanceRouter,upkeep} from './maintenance.js';
 import {durableLimiter} from './rate-limit.js';
 
 const username=z.string().trim().toLowerCase().pipe(z.string().regex(/^[a-z0-9_]{3,24}$/,'Gebruik 3–24 kleine letters, cijfers of underscores.'));
@@ -256,6 +256,7 @@ export function createApp(service,config,simulators=new Map()) {
   }));
   app.get('/api/notifications',auth,asyncRoute(async(req,res)=>res.json(await db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]))));
   app.get('/api/snapshot',auth,asyncRoute(async(req,res)=>{
+    await upkeep(service);
     const [friends,devices,dispatch,notifications,unclaimed,waves]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id)]);
     res.json({friends,devices,dispatch,notifications,unclaimed,waves});
   }));

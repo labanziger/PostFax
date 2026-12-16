@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {randomBytes} from 'node:crypto';
 import {hash, passwordHash, passwordMatches, requireThat, AppError} from './security.js';
 import {durableLimiter} from './rate-limit.js';
+import {upkeep} from './maintenance.js';
 
 const hex=z.string().regex(/^[a-f0-9]{32}$/),deviceId=z.string().regex(/^slip-[a-f0-9]{12}$/);
 // Event types this server acts on. Any other well-formed type is acknowledged and logged
@@ -121,7 +122,7 @@ export function deviceHttpRouter(service){
   router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
   router.post('/session',express.json({limit:4096}),durableLimiter(service.db,'device-session',12),async(req,res,next)=>{try{res.json(await devices.session(req.body));}catch(error){next(error);}});
   router.post('/exchange',express.json({limit:65536}),durableLimiter(service.db,'device-exchange',120,60000,req=>String(req.body?.state?.device_id||'').slice(0,20)),async(req,res,next)=>{
-    try{const match=/^Bearer ([A-Za-z0-9_-]+)$/.exec(req.get('authorization')||'');res.json(await devices.exchange(match?.[1],req.body));}catch(error){next(error);}
+    try{const match=/^Bearer ([A-Za-z0-9_-]+)$/.exec(req.get('authorization')||''),reply=await devices.exchange(match?.[1],req.body);await upkeep(service);res.json(reply);}catch(error){next(error);}
   });
   router.use((error,req,res,next)=>{
     if(error instanceof z.ZodError){

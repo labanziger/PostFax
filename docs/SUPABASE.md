@@ -33,6 +33,8 @@ De adapter behoudt byte-exacte .bin-renders, bijbehorende PNG en firmwareobjecte
 
 `npm run cloud:scheduler` installeert pg_cron, pg_net, Vault en [infra/supabase-cron.sql](../infra/supabase-cron.sql). Alleen het eigen schema en twee eigen cronjobs worden beheerd. URL en WORKER_SECRET staan in Supabase Vault.
 
+Sinds 2026-12-16 houdt de app zichzelf bij: elke printerpoll en app-refresh draait een korte onderhoudsronde, `clean()` hoogstens elke tien minuten. Cron is dan niet meer nodig. Draai [infra/supabase-cron-retire.sql](../infra/supabase-cron-retire.sql) in de SQL-editor zodra productie die build draait (`/health` toont een `commit`-veld); `infra/supabase-cron.sql` zet Cron weer terug.
+
 Elke 15 seconden controleert PostgreSQL of onderhoud nodig is: deletes, verlopen jobs/renders, stale devices of een laatste run ouder dan 15 minuten. Alleen dan volgt een geauthenticeerd HTTPS-verzoek naar /api/internal/maintenance. De server gebruikt een lease tegen overlap. Timeouts worden onzeker; ze geven nooit nieuwe printautorisatie. Alleen schedulerlogs van deze applicatie worden na 24 uur gepruned.
 
 ## Backup en herstelcontrole

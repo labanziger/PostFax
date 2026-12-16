@@ -236,6 +236,26 @@ test('Wire fixtures from the v1 contract are still accepted',async t=>{
   const batch=randomUUID();assert.ok(batch);
 });
 
+test('Upkeep rides on polls: one printer\'s poll marks a silent printer offline, clean() is throttled',async t=>{
+  const r=await setup(t),{db}=r;
+  const quiet=new HttpsSlipSimulator(r.base,{id:'slip-0000000000a1',secret:'a1'.repeat(16)}),busy=new HttpsSlipSimulator(r.base,{id:'slip-0000000000a2',secret:'a2'.repeat(16)});
+  await quiet.session();await quiet.settle();await busy.session();await busy.settle();
+  await db.query('UPDATE devices SET state_at=$2 WHERE id=$1',[quiet.id,Date.now()-200000]);
+  assert.equal((await db.one('SELECT online FROM devices WHERE id=$1',[quiet.id])).online,true);
+  r.service.upkeepAt=0;await busy.exchange();
+  assert.equal((await db.one('SELECT online FROM devices WHERE id=$1',[quiet.id])).online,false);
+  assert.equal((await db.one('SELECT online FROM devices WHERE id=$1',[busy.id])).online,true);
+  const cleaned=Number((await db.one("SELECT ran_at FROM maintenance_state WHERE name='clean'")).ran_at);
+  // Within ten minutes the next sweep skips clean(); the sweep itself still runs.
+  r.service.upkeepAt=0;await busy.exchange();
+  assert.equal(Number((await db.one("SELECT ran_at FROM maintenance_state WHERE name='clean'")).ran_at),cleaned);
+  assert.ok(Number((await db.one("SELECT ran_at FROM maintenance_state WHERE name='main'")).ran_at)>=cleaned);
+  // Throttled per instance: a poll right after does not sweep again.
+  await db.query('UPDATE devices SET state_at=$2 WHERE id=$1',[busy.id,Date.now()-200000]);
+  await quiet.exchange();
+  assert.equal((await db.one('SELECT online FROM devices WHERE id=$1',[busy.id])).online,true);
+});
+
 test('An event type from newer firmware is acknowledged and logged once, not refused',async t=>{
   const r=await setup(t),sim=new HttpsSlipSimulator(r.base,{id:'slip-0000000000f1',secret:'f1'.repeat(16)});
   await sim.session();await sim.settle();

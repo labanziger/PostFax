@@ -67,7 +67,7 @@ npm.cmd run db:init
 
 ## Website op Vercel
 
-Vercel gebruikt `app.js` als Express-entrypoint voor de echte applicatie, browser-API, HTTPS device-API en renderer. Er starten geen intervalworker, diskdatabase of secretgenerator in een function. Onderhoud (verlopen jobs, offline-markering, opruimen) draait mee met printerpolls; Supabase Cron roept daarnaast het geauthenticeerde onderhoudsendpoint aan. Je pc hoeft voor deze cloudroute niet aan te blijven.
+Vercel gebruikt `app.js` als Express-entrypoint voor de echte applicatie, browser-API, HTTPS device-API en renderer. Er starten geen intervalworker, diskdatabase of secretgenerator in een function. Onderhoud (verlopen jobs, offline-markering, opruimen) draait mee met printerpolls; Supabase Cron is daardoor overbodig; zie [SUPABASE.md](docs/SUPABASE.md) om het uit te zetten. Je pc hoeft voor deze cloudroute niet aan te blijven.
 
 Importeer de repository met preset **Express** (de UI kan dit als **Node** tonen), root `./`, installcommand `npm ci`, zonder buildcommand en zonder eigen outputdirectory. Node.js is vastgezet op 24.x. Zie [VERCEL.md](docs/VERCEL.md) voor configuratie, deployment en controles.
 
