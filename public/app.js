@@ -304,11 +304,12 @@ async function loadThumbs() { state.thumbs = await keepsakes.all(); }
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 async function celebrate(list) {
   const m = list[0], dialog = $('#printed-dialog');
-  // Never cover a text edit or another dialog: a toast is enough then.
-  const busy = document.body.classList.contains('composer-editing') || $$('dialog').some(d => d.open);
-  if (busy) { toast(`Geprint bij ${firstName(m)}.`, 'party'); buzz([40, 60, 40]); return; }
+  // Never cover a text edit, a drawing or another dialog: a toast is enough then.
+  const busy = () => document.body.classList.contains('composer-editing') || !!$('.composer.is-drawing') || $$('dialog').some(d => d.open);
+  const quietly = () => { toast(`Geprint bij ${firstName(m)}.`, 'party'); buzz([40, 60, 40]); };
+  if (busy()) return quietly();
   if (!state.thumbs.has(m.id)) { try { await loadThumbs(); } catch { /* no keepsake on this device */ } }
-  if (dialog.open) return;
+  if (busy()) return quietly();
   const self = m.recipient === state.session.user.username, thumb = state.thumbs.get(m.id);
   dialog.innerHTML = `<div class="printed-stage">
     <div class="pm-drop" aria-hidden="true"><div class="pm-slot"></div><div class="pm-window"><div class="pm-paper">${thumb ? `<img src="${esc(thumb)}" alt="">` : '<div class="pm-blank"><b>POSTFAX</b><i></i><i></i><i></i><i></i></div>'}</div></div><span class="pm-stamp">GEPRINT</span></div>
