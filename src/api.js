@@ -16,7 +16,7 @@ import { printerProfile } from './profile.js';
 import { decodeImage,calibrationRaster } from './raster.js';
 import { deviceAvailable,deviceReady,resetReasons } from './service.js';
 import { productionProblems } from './config.js';
-import { SlipSimulator } from './simulator.js';
+import { DevPrinter } from './dev-printer.js';
 import {deviceHttpRouter} from './device-http.js';
 import {maintenanceRouter} from './maintenance.js';
 import {durableLimiter} from './rate-limit.js';
@@ -46,10 +46,8 @@ export function createApp(service,config,simulators=new Map()) {
   app.disable('x-powered-by');
   if(config.production)app.set('trust proxy',1);
   app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],styleSrcAttr:["'unsafe-inline'"],imgSrc:["'self'",'data:','blob:'],connectSrc:["'self'"],fontSrc:["'self'"],workerSrc:["'self'"],manifestSrc:["'self'"],upgradeInsecureRequests:config.production?[]:null}},strictTransportSecurity:config.production?undefined:false}));
-  if(config.transport==='https-poll'){
-    app.use('/api/device/v1',deviceHttpRouter(service));
-    app.use('/api/internal',maintenanceRouter(service));
-  }
+  app.use('/api/device/v1',deviceHttpRouter(service));
+  app.use('/api/internal',maintenanceRouter(service));
   app.use(express.json({limit:config.serverless?4000000:'24mb'}));
   app.use(session({name:'postfax.sid',secret:config.sessionSecret,store:new DatabaseSessionStore(db),resave:false,saveUninitialized:false,rolling:true,cookie:{httpOnly:true,sameSite:'lax',secure:config.production,maxAge:30*86400000}}));
   app.use(passport.initialize());app.use(passport.session());
@@ -94,7 +92,7 @@ export function createApp(service,config,simulators=new Map()) {
   const unclaimedDevices=async()=>(await db.rows('SELECT * FROM devices WHERE owner_id IS NULL AND state_at>$1 ORDER BY state_at DESC',[Date.now()-15*60000])).map(publicDevice);
   const simOwned=async req=>{
     const sim=simulators.get(req.params.id);
-    requireThat(sim && (sim.createdBy===req.user.id || (await db.one('SELECT id FROM devices WHERE id=$1 AND owner_id=$2',[sim.id,req.user.id]))),404,'Simulator niet gevonden.');return sim;
+    requireThat(sim && (!sim.createdBy || sim.createdBy===req.user.id || (await db.one('SELECT id FROM devices WHERE id=$1 AND owner_id=$2',[sim.id,req.user.id]))),404,'Simulator niet gevonden.');return sim;
   };
   async function login(req,user){
     await new Promise((resolve,reject)=>req.session.regenerate(e=>e?reject(e):resolve()));
@@ -106,13 +104,10 @@ export function createApp(service,config,simulators=new Map()) {
   app.get('/health',asyncRoute(async(req,res)=>{
     await db.one('SELECT 1');
     const commit=(process.env.VERCEL_GIT_COMMIT_SHA||'').slice(0,7)||null;
-    if(config.transport==='https-poll'){
-      const migrations=(await db.rows('SELECT id FROM schema_migrations ORDER BY id')).map(row=>row.id);
-      const migrated=migrations.includes('002-retired-boots.sql');
-      const privateStorage=await storage.health();
-      return res.status(migrated&&privateStorage?200:503).set('Cache-Control','no-store').json({ok:migrated&&privateStorage,service:'postfax',database:true,storage:privateStorage,transport:'https-poll',migration:migrations.at(-1)||null,commit,production:config.production});
-    }
-    const mqtt=service.isWorkerConnected?.()??false;res.status(mqtt?200:503).json({ok:mqtt,service:'postfax',database:true,mqtt,commit,production:config.production});
+    const migrations=(await db.rows('SELECT id FROM schema_migrations ORDER BY id')).map(row=>row.id);
+    const migrated=migrations.includes('002-retired-boots.sql');
+    const privateStorage=await storage.health();
+    res.status(migrated&&privateStorage?200:503).set('Cache-Control','no-store').json({ok:migrated&&privateStorage,service:'postfax',database:true,storage:privateStorage,transport:'https-poll',migration:migrations.at(-1)||null,commit,production:config.production});
   }));
   app.get('/internal/local-diagnostics',asyncRoute(async(req,res)=>{
     // Read-only operator access for a local CLI; never exposed to browsers or production.
@@ -121,11 +116,11 @@ export function createApp(service,config,simulators=new Map()) {
     const devices=await db.rows('SELECT id,owner_id IS NOT NULL AS claimed,online,state,state_at,created_at FROM devices ORDER BY created_at DESC');
     const results=[];
     for(const d of devices){const counts=await db.rows("SELECT kind,state,count(*)::int AS count FROM messages WHERE device_id=$1 GROUP BY kind,state",[d.id]);results.push({id:d.id,claimed:d.claimed,online:d.online&&Date.now()-Number(d.state_at)<150000,fw:d.state.fw,board:d.state.board,paper:d.state.paper,printer:d.state.printer,printer_cts:d.state.printer_cts,state_at:Number(d.state_at),queue:counts});}
-    res.set('Cache-Control','no-store').json({devices:results,mqtt:service.isWorkerConnected?.()??false});
+    res.set('Cache-Control','no-store').json({devices:results});
   }));
   app.get('/api/session',asyncRoute(async(req,res)=>{
     req.session.csrf ||= secret(24);
-    res.json({user:cleanUser(req.user),csrf:req.session.csrf,admin:isAdmin(req.user),simulator:config.enableSimulator&&!config.production&&loopback(req),profile:printerProfile,broker_url:config.transport==='https-poll'?null:config.publicMqttUrl,transport:config.transport,invite_required:config.inviteRequired,public_url:config.publicUrl});
+    res.json({user:cleanUser(req.user),csrf:req.session.csrf,admin:isAdmin(req.user),simulator:config.enableSimulator&&!config.production&&loopback(req),profile:printerProfile,transport:'https-poll',invite_required:config.inviteRequired,public_url:config.publicUrl});
   }));
   app.post('/api/auth/register',requestLimiter(10,3600000),asyncRoute(async(req,res)=>{
     const data=userInput.parse(req.body),id=randomUUID(),digest=await passwordHash(data.password);
@@ -456,11 +451,11 @@ export function createApp(service,config,simulators=new Map()) {
     res.set('Cache-Control','no-store, no-transform').type('application/octet-stream').set('Content-Length',String(bytes.length)).end(bytes);
   }));
   app.get('/api/dev/sim',auth,dev,asyncRoute(async(req,res)=>{
-    const list=[];for(const sim of simulators.values())if(sim.createdBy===req.user.id)list.push(sim.snapshot());res.json(list);
+    const list=[];for(const sim of simulators.values())if(!sim.createdBy||sim.createdBy===req.user.id)list.push(sim.snapshot());res.json(list);
   }));
   app.post('/api/dev/sim',auth,dev,requestLimiter(8,3600000),asyncRoute(async(req,res)=>{
-    const id=`slip-${secret(6)}`,sim=await SlipSimulator.create(config,{id,createdBy:req.user.id,name:z.string().max(32).parse(req.body.name||'Papieren proefprinter')});
-    simulators.set(id,sim);await sim.connect();res.status(201).json(sim.snapshot());
+    const sim=await DevPrinter.create(config,{createdBy:req.user.id,name:z.string().max(32).parse(req.body.name||'Papieren proefprinter')});
+    simulators.set(sim.id,sim);sim.connect();res.status(201).json(sim.snapshot());
   }));
   app.get('/api/dev/sim/:id',auth,dev,asyncRoute(async(req,res)=>res.json((await simOwned(req)).snapshot())));
   app.post('/api/dev/sim/:id/control',auth,dev,requestLimiter(60),asyncRoute(async(req,res)=>{

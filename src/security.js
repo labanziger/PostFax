@@ -25,10 +25,6 @@ export function verifySignature(key, resource, expires, supplied, now = Date.now
   if (!Number.isSafeInteger(Number(expires)) || Number(expires) < now || Number(expires) > now + 3600000 || !/^[a-f0-9]{64}$/.test(supplied || '')) return false;
   return timingSafeEqual(Buffer.from(signature(key, resource, expires), 'hex'), Buffer.from(supplied, 'hex'));
 }
-export function canPublish(id, topic, retain = false) {
-  return deviceIdPattern.test(id) && ['status', 'state', 'event'].some(t => topic === `slip/v1/${id}/${t}` && (t !== 'event' || !retain));
-}
-export function canSubscribe(id, topic) { return deviceIdPattern.test(id) && topic === `slip/v1/${id}/cmd`; }
 export function cleanUser(user) {
   return user && { id: user.id, username: user.username, display_name: user.display_name, bio: user.bio, avatar: user.avatar, discoverable: user.discoverable };
 }

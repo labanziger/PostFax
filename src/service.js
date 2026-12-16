@@ -1,5 +1,5 @@
 import { randomUUID, randomInt } from 'node:crypto';
-import { passwordHash, passwordMatches, deviceIdPattern, credentialPattern, hash, signature, requireThat } from './security.js';
+import { hash, signature, requireThat } from './security.js';
 import { printerProfile as p, estimatedLength, validateBitmap } from './profile.js';
 import { renderComposition, renderClaim } from './raster.js';
 
@@ -43,26 +43,6 @@ export class PostFaxService {
   async audit(tx,actor,action,target){await tx.query('INSERT INTO audit(actor,action,target,created_at) VALUES($1,$2,$3,$4)',[actor,action,target,now()]);}
   async notify(tx,user,kind){if(user)await tx.query('INSERT INTO notifications(id,user_id,kind,created_at) VALUES($1,$2,$3,$4)',[randomUUID(),user,kind,now()]);}
 
-  // MQTT (local) enrollment. Trust on first use; a new key is accepted and logged.
-  async enroll(id,password) {
-    requireThat(deviceIdPattern.test(id) && credentialPattern.test(password),403,'Ongeldige device-identiteit.');
-    const candidateHash=await passwordHash(password);
-    return this.db.tx(async tx=>{
-      const device=await tx.one('SELECT * FROM devices WHERE id=$1',[id]);
-      if(device?.credential_hash && !(await passwordMatches(password,device.credential_hash))){
-        await tx.query('UPDATE devices SET credential_hash=$2,credential_reset_until=0 WHERE id=$1',[id,candidateHash]);
-        this.log(id,'warn','Nieuwe device-sleutel geaccepteerd (na factory reset?)');
-      } else if(device && !device.credential_hash) await tx.query('UPDATE devices SET credential_hash=$2,credential_reset_until=0 WHERE id=$1',[id,candidateHash]);
-      else if(!device) {
-        requireThat(this.config.allowEnrollment!==false,403,'Enrollment gesloten.');
-        await tx.query('INSERT INTO devices(id,credential_hash,created_at) VALUES($1,$2,$3)',[id,candidateHash,now()]);
-        await this.audit(tx,id,'device_enrolled',id);
-        this.log(id,'info','Nieuwe printer aangemeld');
-      }
-      await tx.query('UPDATE devices SET connected_at=$2,online=FALSE,state_at=0,last_led=NULL,claim_issued_at=CASE WHEN owner_id IS NULL THEN 0 ELSE claim_issued_at END WHERE id=$1',[id,now()]);
-      return true;
-    });
-  }
   async addCommand(tx,deviceId,type,fields={},jobId=null) {
     const id=randomUUID(), payload={v:1,id,type,...fields};
     requireThat(Buffer.byteLength(JSON.stringify(payload))<3500,400,'Commando te groot.');
@@ -583,18 +563,6 @@ export class PostFaxService {
       }
       return selected;
     });
-  }
-  async recoverStartup() {
-    await this.db.tx(async tx=>{
-      await tx.query('UPDATE devices SET online=FALSE,state_at=0,last_led=NULL');
-      const active=await tx.rows("SELECT * FROM jobs WHERE state IN ('dispatched','accepted','printing')");
-      for(const job of active)await this.stopBatch(tx,job,'backend_restart',true);
-      const queued=await tx.rows("UPDATE jobs SET state='cancelled' WHERE state='authorized' RETURNING message_id",[]);
-      for(const row of queued)await tx.query("UPDATE messages SET state='pending' WHERE id=$1 AND kind='personal' AND state='authorized'",[row.message_id]);
-      await tx.query("UPDATE commands SET state='cancelled' WHERE state IN ('sending','queued')");
-      await tx.query("UPDATE ota_deployments SET state='uncertain' WHERE state NOT IN ('success','rolled_back','failed')");
-    });
-    await this.flushLogs();
   }
   // Recipient actions on their own queue, from the website.
   async resolve(userId,messageId,action,acceptRisk=false) {

@@ -3,24 +3,18 @@ import assert from 'node:assert/strict';
 import { mkdtemp,rm,access } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import mqtt from 'mqtt';
 import net from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startPostFax } from '../src/server.js';
+import { maintain } from '../src/maintenance.js';
 import { hash,secret } from '../src/security.js';
 
 async function until(fn,label,timeout=16000){const start=Date.now();while(Date.now()-start<timeout){const result=await fn();if(result)return result;await delay(80);}throw new Error(`Timeout: ${label}`);}
 function client(base){let cookie='',csrf='';return {async request(url,body,method=body?'POST':'GET',expected=200){const res=await fetch(base+url,{method,headers:{'content-type':'application/json',...(cookie?{cookie}:{}),...(csrf?{'x-csrf-token':csrf}:{})},body:body?JSON.stringify(body):undefined});const set=res.headers.get('set-cookie');if(set)cookie=set.split(';')[0];const data=await res.json();if(data.csrf)csrf=data.csrf;assert.equal(res.status,expected,`${method} ${url}: ${JSON.stringify(data)}`);return data;}};}
-const connectMqtt=options=>new Promise((resolve,reject)=>{
-  const c=mqtt.connect(options.url,{...options,protocolVersion:4,reconnectPeriod:0,connectTimeout:4000});
-  c.once('connect',()=>resolve(c));
-  c.once('error',e=>{c.end(true);reject(e);});
-  c.once('close',()=>reject(new Error('Broker closed rejected connection')));
-});
 
-test('Werkelijke HTTP → PostgreSQL → MQTT → bitmapdownload → Slip-events keten', {timeout:180000},async t=>{
+test('Werkelijke HTTP → PostgreSQL → HTTPS-polling → bitmapdownload → Slip-events keten', {timeout:180000},async t=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'postfax-test-'));
-  const config={dataDir:dir,port:3117,mqttPort:1887,publicUrl:'http://127.0.0.1:3117',mqttUrl:'mqtt://127.0.0.1:1887',adminUsernames:['alice'],simulatorPrintMs:300,workerInterval:1000};
+  const config={dataDir:dir,port:3117,publicUrl:'http://127.0.0.1:3117',adminUsernames:['alice'],devPollMs:400};
   let runtime=await startPostFax(config);
   t.after(async()=>{await runtime.close();await rm(dir,{recursive:true,force:true});});
   const alice=client(config.publicUrl),bob=client(config.publicUrl),eve=client(config.publicUrl);
@@ -41,7 +35,7 @@ test('Werkelijke HTTP → PostgreSQL → MQTT → bitmapdownload → Slip-events
     assert.equal((await alice.request('/api/session')).user.id,a.id);
     const duplicate=client(config.publicUrl);await duplicate.request('/api/session');await duplicate.request('/api/auth/register',{username:'alice',display_name:'Andere Alice',password:'Dit wachtwoord is lang genoeg'},'POST',409);
   });
-  await t.test('Twee echte MQTT-simulators, claimbon met QR, eenmalige accountkoppeling',async()=>{
+  await t.test('Twee pollende proefprinters, claimbon met QR, eenmalige accountkoppeling',async()=>{
     const sa=await alice.request('/api/dev/sim',{name:'Alice proefpers'},'POST',201);
     const sb=await bob.request('/api/dev/sim',{name:'Bob proefpers'},'POST',201);
     simA=runtime.simulators.get(sa.id);simB=runtime.simulators.get(sb.id);
@@ -52,7 +46,7 @@ test('Werkelijke HTTP → PostgreSQL → MQTT → bitmapdownload → Slip-events
     await eve.request('/api/devices/claim',{code:codeA},'POST',400);
     const bad=secret(16);await runtime.db.query('INSERT INTO claims(token_hash,device_id,expires) VALUES($1,$2,$3)',[hash(bad),simA.id,Date.now()-1]);
     await eve.request('/api/devices/claim',{code:bad},'POST',400);
-    const snapshot=JSON.stringify(await bob.request('/api/dev/sim/'+simB.id));assert.equal(snapshot.includes(simB.password),false);
+    const snapshot=JSON.stringify(await bob.request('/api/dev/sim/'+simB.id));assert.equal(snapshot.includes(simB.secret),false);
     await eve.request('/api/devices/'+simB.id+'/action',{action:'identify'},'POST',404);
     await until(async()=>!(await runtime.db.one("SELECT id FROM jobs WHERE state IN ('dispatched','accepted','printing')")),'claim jobs completed');
   });
@@ -69,7 +63,7 @@ test('Werkelijke HTTP → PostgreSQL → MQTT → bitmapdownload → Slip-events
   await t.test('Nieuwe post zet LED aan zonder print; short kiest FIFO; inhoud verwijderd',async()=>{
     const before=simB.printed.length,first=await message('Eerste echte post'),second=await message('Tweede post wacht rustig.');
     await delay(1300);assert.equal(simB.printed.length,before);assert.equal((await row(first.id)).state,'pending');
-    await until(()=>simB.led.effect==='solid','groene post-led');
+    await until(()=>simB.led==='solid','groene post-led');
     const r=await fetch(config.publicUrl+first.render.preview_url);assert.equal(r.status,401);
     await simB.control('short');await waitPrinted(first.id);assert.equal((await row(second.id)).state,'pending');
     const command=simB.commands.find(c=>c.type==='print'&&c.job_id===simB.printed[0].job_id);assert.equal(command.feed_lines,2);
@@ -79,10 +73,10 @@ test('Werkelijke HTTP → PostgreSQL → MQTT → bitmapdownload → Slip-events
   });
   await t.test('Double maakt vaste snapshot; dubbele events en extra klikken voegen niets toe',async()=>{
     const first=await message('Batch A'),second=await message('Batch B');
-    const event=await simB.event({type:'button',press:'double',queued:false,age_ms:0});
+    const event=simB.event({type:'button',press:'double',queued:false,age_ms:0});simB.poke();
     await until(async()=>['dispatched','accepted','printing','printed'].includes((await row(first.id)).state),'batch started');
     const late=await message('Dit kwam na de dubbelklik.');
-    await simB.publish('event',event);await simB.control('short');
+    simB.pending.push({...event});simB.poke();await simB.control('short');
     await waitPrinted(first.id);await waitPrinted(second.id);assert.equal((await row(late.id)).state,'pending');
     const jobs=await runtime.db.rows('SELECT * FROM jobs WHERE message_id=$1',[first.id]);assert.equal(jobs.length,1);
     await simB.control('short');await waitPrinted(late.id);
@@ -104,9 +98,9 @@ test('Werkelijke HTTP → PostgreSQL → MQTT → bitmapdownload → Slip-events
   await t.test('Verloren terminalevent en duplicate ack zijn geen afdrukbevestiging',async()=>{
     const pending=await message('Bevestiging mag niet verzonnen worden.');await simB.control('lose_terminal');await simB.control('short');
     const job=await until(async()=>runtime.db.one("SELECT * FROM jobs WHERE message_id=$1 AND state='printing'",[pending.id]),'printing lost event');
-    await delay(600);await simB.event({type:'ack',cmd_id:(await runtime.db.one('SELECT id FROM commands WHERE job_id=$1',[job.id])).id,ok:true,note:'duplicate'});
+    await delay(600);simB.event({type:'ack',cmd_id:(await runtime.db.one('SELECT id FROM commands WHERE job_id=$1',[job.id])).id,ok:true,note:'duplicate'});simB.poke();await delay(600);
     assert.notEqual((await row(pending.id)).state,'printed');
-    await runtime.db.query('UPDATE jobs SET deadline=$2 WHERE id=$1',[job.id,Date.now()-1]);await runtime.worker.tick();
+    await runtime.db.query('UPDATE jobs SET deadline=$2 WHERE id=$1',[job.id,Date.now()-1]);await maintain(runtime.service);
     assert.equal((await row(pending.id)).state,'pending');
     // The next press reuses the job id; firmware memory answers "printed" without printing again.
     const count=simB.printed.length;await simB.control('short');await waitPrinted(pending.id);assert.equal(simB.printed.length,count);
@@ -124,14 +118,14 @@ test('Werkelijke HTTP → PostgreSQL → MQTT → bitmapdownload → Slip-events
     assert.equal((await row(pending.id)).state,'pending');
     await simB.control('lose_terminal');await simB.control('short');
     const job=await until(async()=>runtime.db.one("SELECT * FROM jobs WHERE message_id=$1 AND state='printing'",[pending.id]),'lost terminal');
-    await until(()=>simB.recent.includes(job.id),'simulator persisted job memory');
+    await until(()=>simB.recent.has(job.id),'simulator persisted job memory');
     const command=await runtime.db.one('SELECT * FROM commands WHERE job_id=$1',[job.id]);
     const count=simB.printed.length;
-    // Same command/job, as a recipient-authorized diagnostic retransmission. Firmware repeats terminal event.
-    await runtime.worker.client.publishAsync(`slip/v1/${simB.id}/cmd`,JSON.stringify(command.payload),{qos:1,retain:false});
+    // Same command/job, as a retransmission. Firmware memory repeats the terminal event.
+    await simB.command(command.payload);simB.poke();
     await waitPrinted(pending.id);assert.equal(simB.printed.length,count);
     // Late ack must never roll printed state back to accepted.
-    await simB.event({type:'ack',cmd_id:command.id,ok:true});await delay(100);assert.equal((await row(pending.id)).state,'printed');
+    simB.event({type:'ack',cmd_id:command.id,ok:true});simB.poke();await delay(800);assert.equal((await row(pending.id)).state,'printed');
   });
   await t.test('Bestandslevering ondersteunt echte HTTP/1.0, Content-Length en geen compressie',async()=>{
     const pending=await message('Een gewone HTTP/1.0 download.');simB.speed='normal';await simB.control('short');
@@ -150,13 +144,13 @@ test('Werkelijke HTTP → PostgreSQL → MQTT → bitmapdownload → Slip-events
     await waitPrinted(pending.id);simB.speed='fast';
     const removed=await fetch(url);assert.equal(removed.status,404);
   });
-  await t.test('Broker weigert verkeerd secret en cross-device abonnementen',async()=>{
-    const id='slip-010203040506',c=await connectMqtt({url:config.mqttUrl,clientId:id,username:id,password:'a'.repeat(32)});
-    try{
-      const allowed=await c.subscribeAsync(`slip/v1/${id}/cmd`,{qos:1});assert.equal(allowed[0].qos,1);
-      await assert.rejects(()=>c.subscribeAsync(`slip/v1/${simB.id}/cmd`,{qos:1}));
-    } finally {await c.endAsync(true);}
-    await assert.rejects(()=>connectMqtt({url:config.mqttUrl,clientId:'slip-010203040507',username:'slip-010203040507',password:'b'.repeat(32),will:{topic:`slip/v1/${simB.id}/status`,payload:'{"v":1,"online":false}',qos:1,retain:true}}));
+  await t.test('Een device-sessie geldt alleen voor die printer',async()=>{
+    // A session token of one printer cannot speak for another one.
+    const body=(state,boot)=>JSON.stringify({v:1,boot_id:boot,request_id:secret(16),state,events:[]});
+    const post=(token,payload)=>fetch(config.publicUrl+'/api/device/v1/exchange',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:payload});
+    assert.equal((await post(simA.token,body({...simB.state()},simA.boot))).status,403);
+    assert.equal((await post(simA.token,body({...simA.state()},simB.boot))).status,403);
+    assert.equal((await post('x'.repeat(43),body({...simA.state()},simA.boot))).status,401);
   });
   await t.test('Herstart bewaart accounts en pending post; reconnect geeft geen printautorisatie',async()=>{
     const pending=await message('Ook een serverherstart kan deze post niet weggooien.');

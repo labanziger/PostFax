@@ -23,15 +23,11 @@ services:
         condition: service_healthy
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:3100:3100"
-      - "${BIND_ADDRESS:-127.0.0.1}:${MQTT_PORT:-1883}:${MQTT_PORT:-1883}"
     environment:
       NODE_ENV: ${NODE_ENV:-development}
       HOST: 0.0.0.0
       PORT: 3100
       PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:3100}
-      MQTT_HOST: 0.0.0.0
-      MQTT_PORT: ${MQTT_PORT:-1883}
-      MQTT_URL: ${MQTT_URL:-mqtt://127.0.0.1:1883}
       DATA_DIR: /app/data
       DATABASE_URL: ${DATABASE_URL:-postgres://postfax:${POSTGRES_PASSWORD:-postfax-local-only}@postgres:5432/postfax}
       DATABASE_SCHEMA: ${DATABASE_SCHEMA:-}
@@ -51,8 +47,6 @@ services:
       INVALID_CERT_REJECTION_VERIFIED: ${INVALID_CERT_REJECTION_VERIFIED:-false}
       HOSTNAME_TIME_VERIFIED: ${HOSTNAME_TIME_VERIFIED:-false}
       TLS_TEST_EVIDENCE: ${TLS_TEST_EVIDENCE:-}
-      MQTT_TLS_CERT: ${MQTT_TLS_CERT:-}
-      MQTT_TLS_KEY: ${MQTT_TLS_KEY:-}
     volumes:
       - files:/app/data
       - ./certs:/certs:ro

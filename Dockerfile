@@ -6,5 +6,5 @@ RUN npm ci --omit=dev --no-audit --no-fund
 COPY --chown=node:node . .
 RUN mkdir -p /app/data && chown node:node /app/data
 USER node
-EXPOSE 3100 1883 8883
+EXPOSE 3100
 CMD ["node", "src/server.js"]

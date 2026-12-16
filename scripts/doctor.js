@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 const config=await loadConfig();
 console.log('POSTFAX / DIAGNOSE');
 console.log(`Node ${process.version} | ${config.production?'productie':'development'} | ${config.databaseUrl?'extern PostgreSQL':'PGlite op schijf'}`);
-console.log(`Web: ${config.publicUrl}\nBroker: ${config.mqttUrl}\nLuisteradres MQTT: ${config.mqttHost}:${config.mqttPort}`);
+console.log(`Web: ${config.publicUrl}\nPrinters: ${config.publicUrl}/api/device/v1 (HTTPS polling)`);
 console.log(`Profiel: ${p.bitmap_width_px} × ${p.max_bitmap_height_px}, ${p.max_bitmap_bytes} bytes, feed=${p.feed_lines}, gekalibreerd=${p.calibrated}`);
 for(const [name,items] of Object.entries(os.networkInterfaces()))for(const ip of items||[])if(ip.family==='IPv4'&&!ip.internal)console.log(`LAN ${name}: ${ip.address}`);
 try{

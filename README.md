@@ -1,6 +1,6 @@
 # POSTFAX — The internet, on paper.
 
-PostFax draait als beperkte HTTPS-pilot op **https://post-fax.vercel.app**: website, API en renderer op Vercel; PostgreSQL, privébestanden en gepland onderhoud op Supabase. Accounts zijn alleen met een eenmalige uitnodiging toegankelijk. Printer-enrollment is beperkt tot de twee opgegeven device-IDs. De lokale MQTT-route blijft beschikbaar voor rollback en regressietests.
+PostFax draait als beperkte HTTPS-pilot op **https://post-fax.vercel.app**: website, API en renderer op Vercel; PostgreSQL, privébestanden en gepland onderhoud op Supabase. Accounts zijn alleen met een eenmalige uitnodiging toegankelijk. Printer-enrollment is beperkt tot de twee opgegeven device-IDs. Printers praten uitsluitend HTTPS-polling (`/api/device/v1`); de oude MQTT-route is verwijderd.
 
 **Echte hardware, papierkalibratie en productie-TLS hebben aparte acceptatiecriteria. Een geslaagde simulatorproef is geen bewijs dat twee fysieke printers op verschillende netwerken al werken.** Zie [de actuele acceptatielijst](docs/ACCEPTANCE.md).
 
@@ -12,10 +12,10 @@ Node.js 24.x is vereist. Docker is niet nodig voor deze route.
 cd 'C:\Users\laban\Gaming\Vibe Coding\PostFax'
 npm.cmd ci
 Copy-Item .env.example .env
-npm.cmd start
+npm.cmd run dev
 ```
 
-Open **http://127.0.0.1:3100**. De database en privébestanden staan in `data/`. Lokale sterke secrets worden bij de eerste start gegenereerd. Verwijder deze map niet als je accounts/post wilt bewaren. Start niet twee serviceprocessen op dezelfde PGlite-datamap.
+Open **http://127.0.0.1:3100**. `npm run dev` start de server met twee gesimuleerde HTTPS-printers (`DEV_PRINTERS` in `.env` past het aantal aan); `npm start` start zonder simulators. De database en privébestanden staan in `data/`. Lokale sterke secrets worden bij de eerste start gegenereerd. Verwijder deze map niet als je accounts/post wilt bewaren. Start niet twee serviceprocessen op dezelfde PGlite-datamap.
 
 ## Zelf de MVP doorlopen zonder fysieke printers
 
@@ -30,7 +30,7 @@ Open **http://127.0.0.1:3100**. De database en privébestanden staan in `data/`.
 9. Bekijk **Verzendboek** bij de afzender. De inhoud wordt gewist nadat de printer `printed` meldt.
 10. Probeer offline, papier op, verloren eindbevestiging, CTS-timeout en gedeeltelijke download. Los onzekere prints onder **Mijn drukpers** bewust op. Een herstelde brief vereist opnieuw een fysieke knopdruk.
 
-Proefprinters zijn uitsluitend in development vanaf loopback beschikbaar. Ze praten het daadwerkelijke Slip-protocol met de broker; er is geen aparte fake-postwachtrij. De nagebootste papieruitvoer is tijdelijk RAM van de simulator; alleen zijn secret en laatste acht geprinte job-IDs worden lokaal bewaard. Na een serverherstart kunnen CLI-simulators dezelfde identiteit opnieuw verbinden met `npm run simulate -- slip-...`; de webinterface maakt een nieuwe proefprinter.
+Proefprinters zijn uitsluitend in development vanaf loopback beschikbaar. Ze praten hetzelfde HTTPS-pollprotocol als de echte firmware; er is geen aparte fake-postwachtrij. De nagebootste papieruitvoer is tijdelijk RAM van de simulator; alleen het secret en de laatste acht geprinte job-IDs worden in `data/simulators/` bewaard, zodat de printers van `npm run dev` na een herstart dezelfde identiteit houden.
 
 ## Bestaande printers op het privé-LAN
 
@@ -39,12 +39,9 @@ Gebruik de stappen in [HARDWARE.md](docs/HARDWARE.md). Stel in `.env` het LAN-ad
 ```dotenv
 HOST=0.0.0.0
 PUBLIC_URL=http://192.168.0.101:3100
-MQTT_HOST=0.0.0.0
-MQTT_PORT=1883
-MQTT_URL=mqtt://127.0.0.1:1883
 ```
 
-Herstart PostFax. Gebruik in de bestaande Slip-hotspot **`mqtt://192.168.0.101:1883`**. De pc moet aan blijven; Wi-Fi-clientisolatie mag de printers niet blokkeren. Beperk eventuele firewalltoegang tot het privéprofiel, LocalSubnet en TCP 1883/3100. Geen portforwarding, publieke plaintext-MQTT of firmwareflash nodig voor deze lokale test. Het IP kan door DHCP veranderen; `npm run doctor` toont het actuele adres.
+Herstart PostFax. De HTTPS-firmware accepteert alleen geldige TLS, dus een kale `http://`-LAN-server werkt niet met de productie-build; test lokaal met de simulators of zet de server achter een geldig certificaat. Wi-Fi-clientisolatie mag de printers niet blokkeren. Geen portforwarding nodig. Het IP kan door DHCP veranderen; `npm run doctor` toont het actuele adres.
 
 ## PostgreSQL + Docker
 
@@ -70,7 +67,7 @@ npm.cmd run db:init
 
 ## Website op Vercel
 
-Vercel gebruikt `app.js` als Express-entrypoint voor de echte applicatie, browser-API, HTTPS device-API en renderer. Er starten geen broker, intervalworker, diskdatabase, secretgenerator of startup-recovery in een function. Supabase Cron roept het geauthenticeerde onderhoudsendpoint aan wanneer werk vervalt. Je pc hoeft voor deze cloudroute niet aan te blijven.
+Vercel gebruikt `app.js` als Express-entrypoint voor de echte applicatie, browser-API, HTTPS device-API en renderer. Er starten geen intervalworker, diskdatabase of secretgenerator in een function. Onderhoud (verlopen jobs, offline-markering, opruimen) draait mee met printerpolls; Supabase Cron roept daarnaast het geauthenticeerde onderhoudsendpoint aan. Je pc hoeft voor deze cloudroute niet aan te blijven.
 
 Importeer de repository met preset **Express** (de UI kan dit als **Node** tonen), root `./`, installcommand `npm ci`, zonder buildcommand en zonder eigen outputdirectory. Node.js is vastgezet op 24.x. Zie [VERCEL.md](docs/VERCEL.md) voor configuratie, deployment en controles.
 
@@ -103,13 +100,13 @@ npm.cmd test
 npm.cmd run doctor
 ```
 
-Tests gebruiken een aparte tijdelijke database, HTTP-poort 3117 en MQTT-poort 1887; geen fysieke printers of echte gebruikers worden aangeraakt. De suite verifieert onder meer twee accounts/QR-claims, broker-ACLs, FIFO/snapshots, offline/restart, contentwissing, de 3900-rijengrens en actuele firmwaredetails.
+Tests gebruiken een aparte tijdelijke database, HTTP-poort 3117; geen fysieke printers of echte gebruikers worden aangeraakt. De suite verifieert onder meer twee accounts/QR-claims, sessies per printer, FIFO/snapshots, offline/restart, contentwissing, de 3900-rijengrens en actuele firmwaredetails.
 
 ## Productie
 
 De beperkte cloudpilot gebruikt `PILOT_MODE=true` om fysieke verificatie te kunnen verzamelen; dit verklaart geen volledige launch gereed. Uitnodigingen, serversecrets, geverifieerde database-TLS, privé-Storage en beperkte enrollment blijven verplicht. Na de fysieke TLS-/papierproeven en een gemeten 48-uursproef met de pc uit kan de launchgate worden afgetekend. Zie [ACCEPTANCE.md](docs/ACCEPTANCE.md).
 
-De HTTPS-build bevat een publieke root-CA voor de productiehost en weigert ongeldige TLS-verbindingen. De originele firmware met lege CA is ongewijzigd bewaard in `docs/firmware-reference`; bronwijzigingen werken pas op apparaten na bewuste provisioning. Lokale MQTT-productie heeft afzonderlijke broker-TLS-gates. Hosting richt zich op €0 binnen de gratis quota voor een persoonlijke, niet-commerciële pilot; werkelijk verbruik is nog niet gemeten.
+De HTTPS-build bevat een publieke root-CA voor de productiehost en weigert ongeldige TLS-verbindingen. De originele firmware met lege CA is ongewijzigd bewaard in `docs/firmware-reference`; bronwijzigingen werken pas op apparaten na bewuste provisioning. Hosting richt zich op €0 binnen de gratis quota voor een persoonlijke, niet-commerciële pilot; werkelijk verbruik is nog niet gemeten.
 
 ## Privacy en beperkingen
 
