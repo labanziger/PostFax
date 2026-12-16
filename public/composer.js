@@ -3,6 +3,7 @@
 // can be dragged, pinched, rotated and styled. What you see is the exact 1-bit print.
 import {esc, api, toast, confirmAction, imageFile, cm, icons} from './ui.js';
 import {WIDTH, MAX_HEIGHT, DITHERS, pack} from './raster-core.js';
+import {keep, thumbnail} from './keepsakes.js';
 
 const MIN_H = 320, BOTTOM = 24, LH = 1.22, SNAP_PX = 8;
 const DRAFT_KEY = 'postfax.draft.v2';
@@ -427,7 +428,7 @@ function renderSend() {
     ui.send.innerHTML = '<p class="small-copy send-empty">Nog niemand om post naar te sturen. <a href="/friends" data-route>Voeg een vriend toe</a> of <a href="/printer" data-route>koppel je printer</a> om naar jezelf te sturen.</p>';
     return;
   }
-  ui.send.innerHTML = `<div class="recipients" role="radiogroup" aria-label="Aan wie?"><span class="to-label">Aan</span>${list.map(f => `<button role="radio" aria-checked="${r?.id === f.id}" class="recipient ${r?.id === f.id ? 'on' : ''}" data-cmp="to" data-id="${esc(f.id)}" ${f.ready ? '' : 'disabled title="Heeft nog geen printer"'}><span class="avatar tiny">${f.avatar ? `<img src="${esc(f.avatar)}" alt="">` : esc((f.self ? '♥' : f.name[0] || '?').toUpperCase())}</span><span>${esc(f.self ? 'Mezelf' : f.name.split(' ')[0])}</span>${f.online ? '<span class="online-dot" title="Printer online"></span>' : ''}</button>`).join('')}</div><button class="send-button" data-cmp="send" ${canSend() ? '' : 'disabled'}>${icons.send}<span>Stuur</span></button>`;
+  ui.send.innerHTML = `<div class="recipients" role="radiogroup" aria-label="Aan wie?"><span class="to-label">Aan</span>${list.map(f => `<button role="radio" aria-checked="${r?.id === f.id}" class="recipient ${r?.id === f.id ? 'on' : ''}" data-cmp="to" data-id="${esc(f.id)}" ${f.ready ? '' : 'disabled title="Heeft nog geen printer"'}><span class="avatar tiny">${f.avatar ? `<img src="${esc(f.avatar)}" alt="">` : esc((f.self ? '♥' : f.name[0] || '?').toUpperCase())}</span><span>${esc(f.self ? 'Mezelf' : f.name.split(' ')[0])}</span>${f.online ? '<span class="online-dot" title="Printer online"></span>' : ''}</button>`).join('')}</div>${r && !r.self ? `<button class="wave-button" data-action="wave" data-id="${esc(r.id)}" data-name="${esc(r.name.split(' ')[0])}" aria-label="Zwaai naar ${esc(r.name.split(' ')[0])}" title="Zwaai: de printer van ${esc(r.name.split(' ')[0])} gloeit roze"><span aria-hidden="true">👋</span></button>` : ''}<button class="send-button" data-cmp="send" ${canSend() ? '' : 'disabled'}>${icons.send}<span>Stuur</span></button>`;
 }
 export function refreshRecipients() { if (ui.root?.isConnected) { renderSend(); updateMeta(); } }
 
@@ -752,7 +753,7 @@ async function send() {
   if (isEmpty()) throw new Error('Je papier is nog leeg.');
   if (tooLong()) throw new Error('Je papier is te lang.');
   await Promise.all(doc.layers.filter(l => l.type === 'image').map(l => { source(l); return imageCache.get(l.src)?.promise; }));
-  const out = rasterize(document.createElement('canvas'), null);
+  const canvas = document.createElement('canvas'), out = rasterize(canvas, null);
   if (!out.ink) throw new Error('Er staat nog niets zichtbaars op je papier.');
   const bytes = pack(out.mono, WIDTH, out.height);
   let binary = '';
@@ -762,6 +763,7 @@ async function send() {
   try { result = await api('/api/messages', {recipient_id:r.id, bitmap:btoa(binary), height:out.height}); }
   finally { ui.root.classList.remove('is-sending'); }
   localStorage.setItem('postfax.lastRecipient', r.id);
+  if (result?.id) keep(result.id, thumbnail(canvas));
   ui.sheet.classList.add('fly');
   await new Promise(resolve => setTimeout(resolve, 520));
   doc = {...freshDoc(), recipient:r.id};

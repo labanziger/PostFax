@@ -76,6 +76,18 @@ Importeer de repository met preset **Express** (de UI kan dit als **Node** tonen
 
 De HTTPS-firmware en gedeelde contractfixtures staan in [firmware/](firmware/README.md) en [DEVICE-HTTPS-V1.md](docs/DEVICE-HTTPS-V1.md). Beide boardtargets zijn gebouwd. Geen printer is geflasht. `/health` rapporteert expliciet `launch_ready:false` zolang de fysieke acceptatie ontbreekt.
 
+## De knop en zwaaien
+
+- **Kort drukken** print de oudste post.
+- **Twee keer drukken** print alles wat wacht.
+- **Lang drukken (2 tellen)** zwaait naar de vriend met wie je het laatst contact had. De printer van die vriend gloeit dan drie minuten roze, en de app laat een roze scherm zien met "… zwaait naar je".
+- **Kort drukken terwijl je printer roze gloeit** (en er geen post wacht) zwaait terug.
+- **5 tellen vasthouden** opent de wifi-hotspot.
+
+Je kunt ook zwaaien vanuit de app: met 👋 op de vriendenkaart of naast de verstuurknop.
+
+Zwaaien gebruikt alleen bestaande led-commando's. Het werkt dus op elke firmware vanaf 0.2.0, zodra de server met migratie `004-waves.sql` draait. Het spiekbriefje op de printerpagina legt de knop en de ledkleuren uit.
+
 ## Beheer en kalibratie
 
 Maak je eigen account en voeg de exacte gebruikersnaam aan `ADMIN_USERNAMES` in `.env` toe; herstart de service. Er is geen standaard adminwachtwoord of publieke beheertoegang. De beheerpaginakoppeling verschijnt onderaan.

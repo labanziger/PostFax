@@ -87,7 +87,7 @@ function deviceDetail(d) {
       <dt>Firmware</dt><dd>${esc(d.fw || '?')} · ${esc(boardLabel(d.board))}</dd>
       <dt>Laatste herstart</dt><dd>${esc(d.reset_label || '—')}</dd>
       <dt>Uptime</dt><dd>${esc(uptime(d.uptime_ms))}</dd>
-      <dt>Vrij geheugen</dt><dd>${esc(kb(d.free_heap))}</dd>
+      <dt>Vrij geheugen</dt><dd>${esc(kb(d.free_heap))}${d.max_alloc != null ? ` <span class="muted">(grootste blok ${esc(kb(d.max_alloc))}${d.max_alloc < 45000 ? ', krap voor TLS' : ''})</span>` : ''}</dd>
       <dt>Wifi</dt><dd>${esc(d.ssid || '?')} · ${esc(rssiLabel(d.rssi))}</dd>
       <dt>IP / MAC</dt><dd class="mono">${esc(d.ip || '—')} · ${esc(d.mac || '—')}</dd>
       <dt>Papier / CTS</dt><dd>${esc(d.paper)} · ${esc(d.printer_cts || '—')}</dd>

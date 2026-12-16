@@ -176,6 +176,11 @@ export function createApp(service,config,simulators=new Map()) {
   }));
   const friendsOf=userId=>db.rows("SELECT u.id,u.username,u.display_name,u.bio,u.avatar,r.state AS relationship,r.requester,r.blocked_by,(d.id IS NOT NULL) AS has_printer,coalesce(d.online AND d.state_at>$2,false) AS printer_online FROM relationships r JOIN users u ON u.id=CASE WHEN r.a=$1 THEN r.b ELSE r.a END LEFT JOIN devices d ON d.owner_id=u.id AND d.designated=TRUE WHERE r.a=$1 OR r.b=$1 ORDER BY u.display_name",[userId,Date.now()-150000]);
   app.get('/api/friends',auth,asyncRoute(async(req,res)=>res.json(await friendsOf(req.user.id))));
+  // Waves: registered before the generic friend actions below.
+  const wavesOf=userId=>db.rows("SELECT w.id,w.via,w.delivered,w.created_at,w.seen_at,CASE WHEN w.to_user=$1 THEN 'in' ELSE 'out' END AS direction,u.id AS friend_id,u.username,u.display_name FROM waves w JOIN users u ON u.id=CASE WHEN w.to_user=$1 THEN w.from_user ELSE w.to_user END WHERE w.to_user=$1 OR w.from_user=$1 ORDER BY w.created_at DESC LIMIT 20",[userId]);
+  app.post('/api/friends/:id/wave',auth,requestLimiter(120,3600000),asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.wave(req.user.id,req.params.id));}));
+  app.get('/api/waves',auth,asyncRoute(async(req,res)=>res.json(await wavesOf(req.user.id))));
+  app.post('/api/waves/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE waves SET seen_at=$2 WHERE to_user=$1 AND seen_at IS NULL',[req.user.id,Date.now()]);res.json({ok:true});}));
   app.post('/api/friends/:id/:action',auth,requestLimiter(30,3600000),asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.relationship(req.user.id,req.params.id,req.params.action));}));
   app.get('/api/devices',auth,asyncRoute(async(req,res)=>res.json(await myDevices(req.user.id))));
   app.get('/api/devices/unclaimed',auth,asyncRoute(async(req,res)=>res.json(await unclaimedDevices())));
@@ -256,8 +261,8 @@ export function createApp(service,config,simulators=new Map()) {
   }));
   app.get('/api/notifications',auth,asyncRoute(async(req,res)=>res.json(await db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]))));
   app.get('/api/snapshot',auth,asyncRoute(async(req,res)=>{
-    const [friends,devices,dispatch,notifications,unclaimed]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices()]);
-    res.json({friends,devices,dispatch,notifications,unclaimed});
+    const [friends,devices,dispatch,notifications,unclaimed,waves]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id)]);
+    res.json({friends,devices,dispatch,notifications,unclaimed,waves});
   }));
   app.post('/api/notifications/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE notifications SET seen=TRUE WHERE user_id=$1',[req.user.id]);res.json({ok:true});}));
   // Bitmap downloads for printers. Range requests let firmware 0.3+ fetch a message in
@@ -288,7 +293,7 @@ export function createApp(service,config,simulators=new Map()) {
       logsOf(d.id,1),
     ]);
     const s=d.state||{};
-    return {...publicDevice(d),owner:owner?{id:d.owner_id,username:owner.username,display_name:owner.display_name}:null,created_at:Number(d.created_at),connected_at:Number(d.connected_at),uptime_ms:s.uptime_ms??null,free_heap:s.free_heap??null,ip:s.ip||null,mac:s.mac||null,chip:s.chip||null,printer_cts:s.printer_cts||null,reset_reason:s.reset_reason??null,reset_label:resetReasons[s.reset_reason]??null,settings:s.settings||null,led:s.led||null,waiting:counts.waiting,printed_week:counts.printed_week,active_job:job||null,ota:ota||null,last_log:last[0]||null};
+    return {...publicDevice(d),owner:owner?{id:d.owner_id,username:owner.username,display_name:owner.display_name}:null,created_at:Number(d.created_at),connected_at:Number(d.connected_at),uptime_ms:s.uptime_ms??null,free_heap:s.free_heap??null,max_alloc:s.max_alloc??null,ip:s.ip||null,mac:s.mac||null,chip:s.chip||null,printer_cts:s.printer_cts||null,reset_reason:s.reset_reason??null,reset_label:resetReasons[s.reset_reason]??null,settings:s.settings||null,led:s.led||null,waiting:counts.waiting,printed_week:counts.printed_week,active_job:job||null,ota:ota||null,last_log:last[0]||null};
   };
   app.get('/api/admin',auth,admin,asyncRoute(async(req,res)=>{
     const deviceRows=await db.rows('SELECT * FROM devices ORDER BY state_at DESC,created_at DESC');

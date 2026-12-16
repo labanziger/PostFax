@@ -222,7 +222,7 @@ test('Range downloads, factory-reset keys, reboot recovery, maintenance boundary
   const maintenance=await fetch(r.base+'/api/internal/maintenance',{method:'POST',headers:{authorization:`Bearer ${r.config.workerSecret}`}});assert.equal(maintenance.status,200);
   await r.db.query("INSERT INTO maintenance_leases(name,owner,expires) VALUES('main','other',$1)",[Date.now()+60000]);
   assert.equal((await maintain(r.service)).skipped,true);
-  const health=await(await fetch(r.base+'/health')).json();assert.equal(health.ok,true);assert.equal(health.migration,'003-friends-edition.sql');
+  const health=await(await fetch(r.base+'/health')).json();assert.equal(health.ok,true);assert.equal(health.migration,'004-waves.sql');
   // A cold start on the same database does not disturb anything.
   const cold=await createServerlessRuntime({...r.options});assert.ok(cold.app);
 });
@@ -233,4 +233,41 @@ test('Wire fixtures from the v1 contract are still accepted',async t=>{
   await sim.session();await sim.settle();
   assert.ok(sim.printed.length>=1);
   const batch=randomUUID();assert.ok(batch);
+});
+
+test('Waves: app wave lights a friend\'s printer, a short press waves back, a long press waves from the printer',async t=>{
+  const r=await setup(t),{db}=r,{alice,bob,a,b}=await friends(r);
+  const pa=new HttpsSlipSimulator(r.base,{id:'slip-0a0b0c0d0e0f',secret:'a'.repeat(32)}),pb=new HttpsSlipSimulator(r.base,{id:'slip-112233445566',secret:'b'.repeat(32)});
+  await pa.session();await pa.settle();await alice.request(`/api/devices/${pa.id}/adopt`,{});await pa.settle();
+  await pb.session();await pb.settle();await bob.request(`/api/devices/${pb.id}/adopt`,{});await pb.settle();
+  pa.glows.length=0;pb.glows.length=0;
+  // Alice waves from the app: Bob's printer glows pink for minutes; Bob sees it in the app.
+  assert.deepEqual(await alice.request(`/api/friends/${b.id}/wave`,{}),{delivered:true,printer:true});
+  await alice.request(`/api/friends/${b.id}/wave`,{},429);
+  await pb.settle();
+  assert.equal(pb.glows.length,1);assert.equal(pb.glows[0].color,'#FF2E88');assert.ok(pb.glows[0].duration_ms>=60000);
+  const inbox=(await bob.request('/api/snapshot')).waves;
+  assert.equal(inbox.length,1);assert.equal(inbox[0].direction,'in');assert.equal(inbox[0].username,'alice');assert.equal(inbox[0].seen_at,null);
+  // A short press with no mail waiting answers the wave: Alice's printer glows, Bob's glow ends with a pulse.
+  await pb.press('short');await pa.settle();
+  assert.equal(pa.glows.at(-1).color,'#FF2E88');assert.ok(pa.glows.at(-1).duration_ms>=60000);
+  assert.equal(pb.glows.at(-1).effect,'pulse');
+  const after=(await bob.request('/api/waves'));assert.equal(after[0].direction,'out');assert.equal(after[0].via,'button_reply');assert.ok(after[1].seen_at,'answering marks the wave as seen');
+  // A second short press does nothing: that wave is answered, and there is no mail.
+  const before=pa.glows.length;await pb.press('short');await pa.settle();assert.equal(pa.glows.length,before);
+  // Mail beats waves: with mail waiting, a short press prints instead of waving back.
+  await db.query('UPDATE waves SET created_at=created_at-10000');
+  await alice.request(`/api/friends/${b.id}/wave`,{});await pb.settle();
+  await alice.request('/api/messages',{recipient_id:b.id,...bitmap()},201);await pb.settle();
+  const printed=pb.printed.length;await pb.press('short');assert.equal(pb.printed.length,printed+1);
+  // A long press on Alice's printer waves to the friend she was last in touch with.
+  await db.query('UPDATE waves SET created_at=created_at-10000');
+  const glowsBefore=pb.glows.length;await pa.press('long');await pb.settle();
+  assert.equal(pb.glows.length,glowsBefore+1);assert.equal(pb.glows.at(-1).color,'#FF2E88');
+  assert.equal(pa.glows.at(-1).effect,'pulse','sender gets a confirmation pulse');
+  assert.equal((await db.one("SELECT via FROM waves ORDER BY created_at DESC LIMIT 1")).via,'button');
+  // Seen, strangers, and an offline friend.
+  await bob.request('/api/waves/seen',{});assert.ok((await bob.request('/api/waves')).filter(w=>w.direction==='in').every(w=>w.seen_at));
+  await db.query('DELETE FROM relationships');
+  await alice.request(`/api/friends/${b.id}/wave`,{},403);
 });
