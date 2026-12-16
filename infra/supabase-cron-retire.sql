@@ -1,7 +1,8 @@
 -- One-off: retire the Supabase Cron upkeep once a server with poll-driven upkeep is live.
 --
--- Run this ONLY after production serves a build from 2026-12-16 or later (/health shows a
--- `commit` field). Older servers still need Cron to stop stuck jobs and mark printers
+-- Run this ONLY after production serves a build with poll-driven upkeep: /health must show
+-- "migration": "005-declared-led.sql" or later (a `commit` field alone is not enough, older
+-- builds have it too). Older servers still need Cron to stop stuck jobs and mark printers
 -- offline. Paste it into the Supabase SQL editor; it is safe to run twice.
 --
 -- Afterwards the app keeps itself tidy: every printer poll and app refresh runs a short

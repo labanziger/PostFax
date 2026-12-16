@@ -14,15 +14,15 @@
     {
       "board": "lolin_c3_mini",
       "file": "postfax-0.4.0-lolin_c3_mini.bin",
-      "bytes": 1183808,
-      "sha256": "07c66555870e4ae88e328f914e7e89bc098cb7fe232e9673989b283a13e67004",
+      "bytes": 1183936,
+      "sha256": "843eefa21a98326b8514afb1ad2de206033b717a12a04c14c8e09674d398463d",
       "application_offset": "0x10000"
     },
     {
       "board": "lolin_s3_mini",
       "file": "postfax-0.4.0-lolin_s3_mini.bin",
-      "bytes": 1105600,
-      "sha256": "db8f480f0345e1eb75909e66fa5b59dae1efd22ed493bb755dde1ff4d97d38a0",
+      "bytes": 1105712,
+      "sha256": "c3d2b90840720d13dc1f717101a4b96bf7c68eee44555391b3c44e316596d11f",
       "application_offset": "0x10000"
     }
   ],

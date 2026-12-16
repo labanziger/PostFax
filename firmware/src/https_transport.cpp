@@ -39,6 +39,7 @@ volatile bool connected = false, wakeRequested = true, reconfigure = false, bloc
 enum class OriginChange : uint8_t { None, Switched, Committed, Reverted };
 String candidate;                  // proposed, not yet probed (under lock)
 String previousOrigin;             // during a trial (under lock)
+String trialOrigin;                // the origin on trial (network task; set before it starts)
 bool trial = false;
 uint32_t trialConnectedMs = 0, trialTick = 0;
 volatile OriginChange originChange = OriginChange::None;  // persisted by the main loop
@@ -186,13 +187,21 @@ void networkTask(void*) {
     xSemaphoreGive(lock);
     if (reset) {
       token = ""; expires = 0; failures = 0; blocked = false; connected = false; nextAt = 0; logsEnabled = true;
-      // A server address set in the hotspot portal wins over a move in progress.
-      if (trial) { trial = false; originChange = OriginChange::Committed; }
+      // A different server address saved in the hotspot portal wins over a move in
+      // progress; saving the portal without changing it leaves the trial running.
+      if (trial) {
+        xSemaphoreTake(lock, portMAX_DELAY); bool changed = origin != trialOrigin; xSemaphoreGive(lock);
+        if (changed) { trial = false; originChange = OriginChange::Committed; }
+      }
     }
     uint32_t now = millis();
     if (urgent && connected && !failures) nextAt = now;
     if (blocked || !postfax::due(now, nextAt)) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }
-    if (WiFi.status() != WL_CONNECTED) { connected = false; setStatus("no_wifi"); markButtonsRetried(); nextAt = now + 2000; vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+    if (WiFi.status() != WL_CONNECTED) {
+      connected = false; setStatus("no_wifi"); markButtonsRetried(); nextAt = now + 2000;
+      if (trial) trialTick = now;  // time without Wi-Fi does not count toward a server move
+      vTaskDelay(pdMS_TO_TICKS(100)); continue;
+    }
     if (!tlsCaPem()) { connected = false; setStatus("no_ca"); nextAt = now + 5000; continue; }
     if (time(nullptr) < postfax::MinimumClock) { connected = false; setStatus("waiting_for_time"); nextAt = now + 1000; continue; }
     String base, id, secret, snapshot;
@@ -230,6 +239,7 @@ void networkTask(void*) {
       if (probe.code == 200 && !deserializeJson(decoded, probe.body) && decoded["v"] == 1 && goodToken(decoded["token"] | "") && decoded["expires_at"].is<uint64_t>()) {
         logf('i', "Server gewisseld naar %s; bevestigd na de eerste geslaagde poll.", proposed.c_str());
         xSemaphoreTake(lock, portMAX_DELAY); previousOrigin = base; origin = proposed; xSemaphoreGive(lock);
+        trialOrigin = proposed;
         token = decoded["token"].as<const char*>(); expires = decoded["expires_at"].as<uint64_t>();
         trial = true; trialConnectedMs = 0; trialTick = millis(); failures = 0;
         originChange = OriginChange::Switched;
@@ -472,8 +482,11 @@ void httpTransportBegin() {
   if (prefs.begin("postfax_http", true)) {
     String previous = prefs.getString("prev_url", "");
     prefs.end();
-    if (validOrigin(previous) && previous != origin) { previousOrigin = previous; trial = true; trialConnectedMs = 0; trialTick = millis(); }
+    if (validOrigin(previous) && previous != origin) { previousOrigin = previous; trialOrigin = origin; trial = true; trialConnectedMs = 0; trialTick = millis(); }
   }
+  // The task starts from a clean state anyway; a pending reconfigure would only end the
+  // trial just resumed above.
+  reconfigure = false;
   if (xTaskCreate(networkTask, "postfax_https", 16384, nullptr, 1, &networkTaskHandle) != pdPASS) { storageFault = true; status = "storage_error"; }
 }
 void httpTransportLoop() {
