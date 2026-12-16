@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "transport": "https-v1",
   "flashed": false,
   "physicalVerified": false,
@@ -13,16 +13,16 @@
   "boards": [
     {
       "board": "lolin_c3_mini",
-      "file": "postfax-0.2.0-lolin_c3_mini.bin",
-      "bytes": 1153296,
-      "sha256": "93f97a196696c5731d8e19eabe5ddae68e83f79896b017a896ffc685cf05b94e",
+      "file": "postfax-0.3.0-lolin_c3_mini.bin",
+      "bytes": 1171392,
+      "sha256": "1f464e4015a6f06a720b3e7d6af04ee599e933719ee04af13a9a88ce6a674e9e",
       "application_offset": "0x10000"
     },
     {
       "board": "lolin_s3_mini",
-      "file": "postfax-0.2.0-lolin_s3_mini.bin",
-      "bytes": 1078048,
-      "sha256": "ce7e97b3c06a55204b00d057de7add0367b35ddbc7df556bc262d2b867992f51",
+      "file": "postfax-0.3.0-lolin_s3_mini.bin",
+      "bytes": 1093952,
+      "sha256": "e62357734e91bdd63ad0db88d82eb2662f21d9a3abf4cad9e202c27576c4a338",
       "application_offset": "0x10000"
     }
   ],
@@ -34,6 +34,23 @@
     "rootSHA256": "D9:47:43:2A:BD:E7:B7:FA:90:FC:2E:6B:59:10:1B:12:80:E0:E1:C7:E4:E4:0F:A3:C6:88:7F:FF:57:A7:F4:CF",
     "validFrom": "Jun 22 00:00:00 2016 GMT",
     "validTo": "Jun 22 00:00:00 2036 GMT",
+    "fallbackRoots": [
+      {
+        "subject": "C=US\nO=Google Trust Services LLC\nCN=GTS Root R4",
+        "SHA256": "34:9D:FA:40:58:C5:E2:63:12:3B:39:8A:E7:95:57:3C:4E:13:13:C8:3F:E6:8F:93:55:6C:D5:E8:03:1B:3C:7D",
+        "validTo": "Jun 22 00:00:00 2036 GMT"
+      },
+      {
+        "subject": "C=US\nO=Internet Security Research Group\nCN=ISRG Root X1",
+        "SHA256": "96:BC:EC:06:26:49:76:F3:74:60:77:9A:CF:28:C5:A7:CF:E8:A3:C0:AA:E1:1A:8F:FC:EE:05:C0:BD:DF:08:C6",
+        "validTo": "Jun  4 11:04:38 2035 GMT"
+      },
+      {
+        "subject": "C=US\nO=Internet Security Research Group\nCN=ISRG Root X2",
+        "SHA256": "69:72:9B:8E:15:A8:6E:FC:17:7A:57:AF:B7:17:1D:FC:64:AD:D2:8C:2F:CA:8C:F1:50:7E:34:45:3C:CB:14:70",
+        "validTo": "Sep 17 16:00:00 2040 GMT"
+      }
+    ],
     "chain": [
       {
         "subject": "CN=*.vercel.app",
@@ -51,6 +68,6 @@
         "SHA256": "3E:E0:27:8D:F7:1F:A3:C1:25:C4:CD:48:7F:01:D7:74:69:4E:6F:C5:7E:0C:D9:4C:24:EF:D7:69:13:39:18:E5"
       }
     ],
-    "checkedAt": "2026-12-09T20:23:45.627Z"
+    "checkedAt": "2026-12-16T06:52:46.054Z"
   }
 }

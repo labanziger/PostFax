@@ -44,6 +44,8 @@ void settingsLoad() {
   }
   settings.name = prefs.getString("name", settings.deviceId);
   settings.mqttUrl = prefs.getString("mqtt_url", SLIP_DEFAULT_MQTT_URL);
+  settings.mqttUrl.trim();
+  if (!settings.mqttUrl.length()) settings.mqttUrl = SLIP_DEFAULT_MQTT_URL;  // a blank portal field
   settings.ledMax = prefs.getUChar("led_max", 128);
   settings.printerBaud = prefs.getULong("baud", 9600);
   settings.heatEnabled = prefs.getBool("heat_on", false);

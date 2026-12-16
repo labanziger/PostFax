@@ -1,6 +1,7 @@
 #include "net.h"
 #include <WiFi.h>
 #include <WiFiManager.h>
+#include "logbuf.h"
 #include "settings.h"
 
 namespace {
@@ -41,6 +42,7 @@ void onParamsSaved() {
   settings.name = pName->getValue();
   settings.mqttUrl = pMqtt->getValue();
   settings.mqttUrl.trim();
+  if (!settings.mqttUrl.length()) settings.mqttUrl = SLIP_DEFAULT_MQTT_URL;
   settings.ledMax = constrain(atoi(pLedMax->getValue()), 0, 255);
   long baud = atol(pBaud->getValue());
   if (baud >= 1200 && baud <= 921600) settings.printerBaud = baud;
@@ -69,7 +71,7 @@ void startPortal() {
   lastVisitorMs = millis();
   wm.startConfigPortal(apName.c_str(), settings.apPassword.c_str());
   applyTxPower();
-  Serial.printf("[net] hotspot %s, http://192.168.4.1 (credentials on local setup slip)\n", apName.c_str());
+  logf('w', "Wifi-hotspot %s open (http://192.168.4.1).", apName.c_str());
   if (callbacks.portalStarted) callbacks.portalStarted(apName, settings.apPassword);
 }
 }  // namespace
@@ -117,15 +119,14 @@ void netLoop() {
     case NetState::Connecting:
       if (up) {
         state = NetState::Connected;
-        Serial.printf("[net] connected to %s, ip %s, rssi %d\n", WiFi.SSID().c_str(),
-                      WiFi.localIP().toString().c_str(), WiFi.RSSI());
+        logf('i', "Wifi verbonden met %s, %d dBm.", WiFi.SSID().c_str(), WiFi.RSSI());
       } else if ((int32_t)(now - connectDeadlineMs) >= 0) {
         startPortal();
       }
       break;
     case NetState::Connected:
       if (!up) {
-        Serial.println("[net] Wi-Fi lost");
+        logf('w', "Wifi kwijt, opnieuw verbinden.");
         startConnect();
       }
       break;

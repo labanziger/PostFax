@@ -13,7 +13,7 @@
 #define SLIP_DEFAULT_LOW_TX 0
 #endif
 #ifndef SLIP_DEFAULT_MQTT_URL
-#define SLIP_DEFAULT_MQTT_URL ""
+#define SLIP_DEFAULT_MQTT_URL "https://post-fax.vercel.app"  // cloud origin when none is set
 #endif
 
 // ---- Pins (same GPIO numbers on both boards) ----
@@ -34,6 +34,7 @@ constexpr int    PRINT_ROW_BYTES       = PRINT_WIDTH_PX / 8;  // 48
 constexpr int    PRINT_MAX_ROWS        = 8000;   // ~1 m of paper
 constexpr size_t PRINT_MAX_TEXT        = 2000;   // chars
 constexpr int    PRINT_BAND_ROWS       = 24;     // rows per GS v 0 command
+constexpr int    PRINT_CHUNK_ROWS      = 256;    // rows per HTTPS Range request (12 KB buffer)
 constexpr bool   SLIP_SETUP_QR         = true;   // QR on the setup slip (GS ( k); set false if your printer prints garbage
 
 // ---- Timing ----

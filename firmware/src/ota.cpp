@@ -8,6 +8,7 @@
 #include <esp_partition.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/version.h>
+#include "logbuf.h"
 #include "slip_config.h"
 #include "tls.h"
 
@@ -106,10 +107,13 @@ const char* otaRun(const String& url, const String& sha256, uint32_t size, const
   if (sha256.length() != 64) return "invalid_sha256";
   if (WiFi.status() != WL_CONNECTED) return "no_wifi";
 
-  WiFiClientSecure secure;
   if (!tlsAllowedUrl(url)) return "invalid_url";
+  TlsLock tls(60000);  // the cloud poll waits until the image is in flash
+  if (!tls.held()) return "tls_busy";
+  WiFiClientSecure secure;
   if (!tlsConfigure(secure)) return "tls_not_ready";
   WiFiClient* client = &secure;
+  logf('i', "Firmware %s downloaden (%u bytes).", version.c_str(), (unsigned)size);
 
   running = true;
   onStatus("downloading", version, nullptr);

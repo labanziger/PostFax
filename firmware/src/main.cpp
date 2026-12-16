@@ -5,18 +5,38 @@
 #include "button.h"
 #include "cloud.h"
 #include "led.h"
+#include "logbuf.h"
 #include "net.h"
 #include "ota.h"
 #include "printer.h"
 #include "settings.h"
+#include "tls.h"
 
 volatile uint32_t g_loopBeat = 0;
+
+// The admin portal reads version and board from this marker in firmware.bin.
+extern "C" __attribute__((used)) const char postfax_fw_marker[] = "POSTFAX-FW|" SLIP_FW_VERSION "|" SLIP_BOARD "|";
 
 // OTA downloads run in the loop task and may do a TLS handshake: needs more than the default 8 KB.
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 namespace {
 String portalAp, portalPass;
+
+const char* resetReasonName(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "stroom aan";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "spanningsdip";
+    case ESP_RST_DEEPSLEEP: return "slaap";
+    case ESP_RST_EXT: return "reset-knop";
+    default: return "onbekend";
+  }
+}
 
 // Called when the hotspot starts. Nothing is printed automatically;
 // a button press while the hotspot is open prints the setup slip.
@@ -139,10 +159,13 @@ void watchdogTask(void*) {
 void setup() {
   Serial.begin(115200);
   delay(500);  // give USB serial a moment
+  logBegin();
+  tlsBegin();
   otaBootCheck();
   settingsLoad();
-  Serial.printf("\n[boot] Slip %s on %s (%s), id %s\n", SLIP_FW_VERSION, SLIP_BOARD, ESP.getChipModel(),
-                settings.deviceId.c_str());
+  Serial.printf("\n[boot] %s\n", postfax_fw_marker);
+  logf('i', "Opgestart: Slip %s op %s, herstart door %s, %u KB vrij.", SLIP_FW_VERSION, SLIP_BOARD,
+       resetReasonName(esp_reset_reason()), (unsigned)(ESP.getFreeHeap() / 1024));
 
   buttonBegin();
   ledBegin();

@@ -29,7 +29,11 @@ if(!root) {
   console.log(JSON.stringify({hostname,verified:true,chain:chain.map(c=>({subject:c.subject,issuer:c.issuer,SHA256:c.fingerprint256}))}));
   throw new Error('No matching root in the official Node.js public trust store; do not bypass verification');
 }
-const metadata={hostname,verified:true,rootSource:'Node.js bundled Mozilla public root certificates',rootSubject:root.certificate.subject,rootSHA256:root.certificate.fingerprint256,validFrom:root.certificate.validFrom,validTo:root.certificate.validTo,chain:chain.map(c=>({subject:c.subject,issuer:c.issuer,SHA256:c.fingerprint256})),checkedAt:new Date().toISOString()};
-await writeFile(new URL('../certs/ca.pem',import.meta.url),root.pem+'\n');
+// Fallback anchors, so a CA switch by the host (Google Trust Services RSA/ECDSA,
+// or Let's Encrypt) does not strand devices in the field. Same trust store.
+const FALLBACK_ROOTS=['GTS Root R1','GTS Root R4','ISRG Root X1','ISRG Root X2'];
+const fallbacks=FALLBACK_ROOTS.map(name=>roots.find(({certificate})=>certificate.subject.split('\n').includes(`CN=${name}`))).filter(r=>r && r.certificate.fingerprint256!==root.certificate.fingerprint256);
+const metadata={hostname,verified:true,rootSource:'Node.js bundled Mozilla public root certificates',rootSubject:root.certificate.subject,rootSHA256:root.certificate.fingerprint256,validFrom:root.certificate.validFrom,validTo:root.certificate.validTo,fallbackRoots:fallbacks.map(({certificate})=>({subject:certificate.subject,SHA256:certificate.fingerprint256,validTo:certificate.validTo})),chain:chain.map(c=>({subject:c.subject,issuer:c.issuer,SHA256:c.fingerprint256})),checkedAt:new Date().toISOString()};
+await writeFile(new URL('../certs/ca.pem',import.meta.url),[root,...fallbacks].map(r=>r.pem.trim()).join('\n')+'\n');
 await writeFile(new URL('../certs/ca-manifest.json',import.meta.url),JSON.stringify(metadata,null,2)+'\n');
 console.log(JSON.stringify({hostname,verified:true,root:metadata.rootSubject,SHA256:metadata.rootSHA256}));

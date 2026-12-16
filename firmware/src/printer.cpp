@@ -2,6 +2,7 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include "logbuf.h"
 #include "settings.h"
 #include "tls.h"
 
@@ -104,55 +105,107 @@ void printQr(const String& data) {
   uart.write('\n');
 }
 
-// Streams a raw bitmap from HTTP(S) to the printer in bands. Returns nullptr or an error code.
-const char* printBitmap(const String& url, uint32_t height) {
+// Bitmaps arrive in chunks: each chunk is one short HTTPS Range request, read
+// completely into RAM before a single byte goes to the printer. 0.2 kept one TLS
+// stream open while the (slow) printer worked, and a stall halfway through cut
+// slips off after the first lines. A failed chunk is retried before giving up.
+static uint8_t chunk[PRINT_CHUNK_ROWS * PRINT_ROW_BYTES];
+
+// Fetches bytes [start, start+length) of a bitmap of `total` bytes into `chunk`.
+const char* fetchChunk(const String& url, size_t start, size_t length, size_t total) {
+  const char* err = "download_failed";
+  for (int attempt = 1; attempt <= 3; ++attempt) {
+    if (attempt > 1) {
+      logf('w', "Download %u-%u mislukt (%s), poging %d.", (unsigned)start, (unsigned)(start + length), err, attempt);
+      delay(1500 * (attempt - 1));
+    }
+    if (WiFi.status() != WL_CONNECTED) { err = "no_wifi"; continue; }
+    TlsLock tls(60000);
+    if (!tls.held()) { err = "tls_busy"; continue; }
+    WiFiClientSecure secure;
+    if (!tlsConfigure(secure)) { err = "tls_not_ready"; continue; }
+    HTTPClient http;
+    http.setConnectTimeout(10000);
+    http.setTimeout(15000);
+    http.useHTTP10(true);  // no chunked transfer encoding: the body is the bytes
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    const char* responseHeaders[] = {"Content-Encoding", "Transfer-Encoding", "Content-Range"};
+    http.collectHeaders(responseHeaders, 3);
+    if (!http.begin(secure, url)) { err = "download_failed"; continue; }
+    http.addHeader("Accept-Encoding", "identity");
+    char range[48];
+    snprintf(range, sizeof range, "bytes=%u-%u", (unsigned)start, (unsigned)(start + length - 1));
+    http.addHeader("Range", range);
+    int code = http.GET();
+    String encoding = http.header("Content-Encoding");
+    bool plain = !http.header("Transfer-Encoding").length() && (!encoding.length() || encoding == "identity");
+    // 206 with the exact range, or a 200 for the whole file when it fits in one chunk.
+    char expected[64];
+    snprintf(expected, sizeof expected, "bytes %u-%u/%u", (unsigned)start, (unsigned)(start + length - 1), (unsigned)total);
+    bool good = plain && ((code == 206 && http.getSize() == (int)length && http.header("Content-Range") == expected) ||
+                          (code == 200 && http.getSize() == (int)total));
+    if (good && code == 200 && start) {
+      // Range ignored (an older server or a proxy): skip to our chunk. Slower, still correct.
+      WiFiClient* skip = http.getStreamPtr();
+      skip->setTimeout(15000);
+      for (size_t left = start; left && good;) {
+        size_t n = skip->readBytes(chunk, min(left, sizeof chunk));
+        good = n > 0;
+        left -= n;
+      }
+      if (!good) { http.end(); err = "download_incomplete"; continue; }
+    }
+    if (!good) {
+      err = code == 403 || code == 404 ? "bitmap_gone" : code == 200 || code == 206 ? "size_mismatch" : "download_failed";
+      if (code != 200 && code != 206) logf('w', "Bitmap HTTP %d.", code);
+      http.end();
+      if (code == 403 || code == 404) return err;  // link expired or mail withdrawn: no point retrying
+      continue;
+    }
+    WiFiClient* stream = http.getStreamPtr();
+    stream->setTimeout(15000);
+    size_t got = stream->readBytes(chunk, length);
+    http.end();
+    if (got == length) return nullptr;
+    err = "download_incomplete";
+  }
+  return err;
+}
+
+const char* printBitmap(const String& url, uint32_t height, uint32_t& printed) {
   if (height == 0 || height > (uint32_t)PRINT_MAX_ROWS) return "invalid_height";
-  if (WiFi.status() != WL_CONNECTED) return "no_wifi";
-
-  WiFiClientSecure secure;
   if (!tlsAllowedUrl(url)) return "invalid_url";
-  if (!tlsConfigure(secure)) return "tls_not_ready";
-  WiFiClient* client = &secure;
-
-  HTTPClient http;
-  http.setTimeout(15000);
-  http.useHTTP10(true);  // no chunked encoding: the raw stream is the file
-  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-  const char* responseHeaders[] = {"Content-Encoding", "Transfer-Encoding"};
-  http.collectHeaders(responseHeaders, 2);
-  if (!http.begin(*client, url)) return "download_failed";
-  http.addHeader("Accept-Encoding", "identity");
-  int code = http.GET();
-  if (code != 200) {
-    http.end();
-    return "download_failed";
-  }
-  int len = http.getSize();
-  String encoding = http.header("Content-Encoding");
-  if (len <= 0 || (uint32_t)len != height * PRINT_ROW_BYTES || http.header("Transfer-Encoding").length() || (encoding.length() && encoding != "identity")) {
-    http.end();
-    return "size_mismatch";
-  }
-
-  WiFiClient* stream = http.getStreamPtr();
-  stream->setTimeout(15000);
-  static uint8_t band[PRINT_BAND_ROWS * PRINT_ROW_BYTES];
+  const size_t total = (size_t)height * PRINT_ROW_BYTES;
   uint32_t done = 0;
-  const char* err = nullptr;
   while (done < height) {
-    uint32_t rows = min<uint32_t>(PRINT_BAND_ROWS, height - done);
-    size_t want = rows * PRINT_ROW_BYTES;
-    size_t got = stream->readBytes(band, want);
-    if (got != want) { err = "download_incomplete"; break; }
-    if (!waitReady()) { err = "printer_busy"; break; }
-    const uint8_t hdr[] = {0x1D, 'v', '0', 0, (uint8_t)PRINT_ROW_BYTES, 0,
-                           (uint8_t)(rows & 0xFF), (uint8_t)(rows >> 8)};
-    uart.write(hdr, sizeof hdr);
-    uart.write(band, want);  // blocks at UART speed: natural pacing
+    uint32_t rows = min<uint32_t>(PRINT_CHUNK_ROWS, height - done);
+    if (const char* err = fetchChunk(url, (size_t)done * PRINT_ROW_BYTES, (size_t)rows * PRINT_ROW_BYTES, total)) {
+      logf('e', "Bitmap rij %u van %u: %s.", (unsigned)done, (unsigned)height, err);
+      return err;
+    }
+    for (uint32_t band = 0; band < rows; band += PRINT_BAND_ROWS) {
+      uint32_t n = min<uint32_t>(PRINT_BAND_ROWS, rows - band);
+      if (!waitReady()) {
+        logf('e', "Printer bleef bezig (CTS) bij rij %u.", (unsigned)(done + band));
+        return "printer_busy";
+      }
+      const uint8_t hdr[] = {0x1D, 'v', '0', 0, (uint8_t)PRINT_ROW_BYTES, 0, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8)};
+      uart.write(hdr, sizeof hdr);
+      uart.write(chunk + band * PRINT_ROW_BYTES, n * PRINT_ROW_BYTES);  // blocks at UART speed
+      printed = done + band + n;
+    }
     done += rows;
   }
-  http.end();
-  return err;
+  return nullptr;
+}
+
+// A slip that stopped halfway says so, instead of just ending.
+void printInterrupted() {
+  if (!waitReady()) return;
+  const uint8_t center[] = {0x1B, 'a', 1}, left[] = {0x1B, 'a', 0};
+  uart.write(center, sizeof center);
+  printText("\n- - onderbroken - -\ndruk op de knop om\nopnieuw te printen");
+  uart.write(left, sizeof left);
 }
 
 void runJob(PrintJob* job) {
@@ -160,15 +213,22 @@ void runJob(PrintJob* job) {
   if (statusFn && job->jobId.length()) statusFn(job->jobId, "printing", nullptr);
 
   const char* p = queryPaper();
+  if (strcmp(p, paper)) logf(strcmp(p, "out") ? 'i' : 'e', "Papier: %s.", p);
   paper = p;
   const char* err = nullptr;
   if (strcmp(p, "out") == 0) {
     err = "paper_out";
   } else if (!waitReady()) {
     err = "printer_busy";
+    logf('e', "Printer meldt bezig (CTS) voor het begin.");
   } else {
     escInit();
-    if (job->bitmapUrl.length()) err = printBitmap(job->bitmapUrl, job->height);
+    uint32_t printed = 0, started = millis();
+    if (job->bitmapUrl.length()) {
+      err = printBitmap(job->bitmapUrl, job->height, printed);
+      if (err && printed) printInterrupted();
+      else if (!err) logf('i', "Geprint: %u rijen in %.1f s.", (unsigned)job->height, (millis() - started) / 1000.0f);
+    }
     if (!err && job->text.length()) err = waitReady() ? nullptr : "printer_busy";
     if (!err) {
       printText(job->text);
@@ -201,7 +261,9 @@ void printerTask(void*) {
     if (millis() - lastPaperCheckMs > 30000) {
       lastPaperCheckMs = millis();
       xSemaphoreTake(uartLock, portMAX_DELAY);
-      paper = queryPaper();
+      const char* now = queryPaper();
+      if (strcmp(now, paper)) logf(strcmp(now, "out") ? 'i' : 'e', "Papier: %s.", now);
+      paper = now;
       xSemaphoreGive(uartLock);
     }
   }

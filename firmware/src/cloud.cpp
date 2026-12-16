@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <time.h>
 #include "led.h"
+#include "logbuf.h"
 #include "net.h"
 #include "ota.h"
 #include "printer.h"
@@ -139,6 +140,7 @@ void cmdOta(JsonObjectConst c, const char* id) {
   ack(id, true);
   ledSetSystem(LedSystem::Ota);
   const char* err = otaRun(url, sha, size, version, otaStatus);  // reboots on success
+  logf('e', "Firmware-update %s mislukt: %s.", version.c_str(), err ? err : "?");
   otaStatus("failed", version, err);
   ledSetSystem(LedSystem::None);
 }
@@ -172,7 +174,7 @@ void cloudHandleCommand(const char* json, size_t len, const char* source) {
   Serial.printf("[cloud] command from %s (%u bytes)\n", source, (unsigned)len);
   JsonDocument doc;
   if (deserializeJson(doc, json, len)) {
-    Serial.println("[cloud] invalid JSON, ignored");
+    logf('w', "Commando met ongeldige JSON genegeerd.");
     return;
   }
   JsonObjectConst c = doc.as<JsonObjectConst>();
@@ -193,7 +195,7 @@ void cloudHandleCommand(const char* json, size_t len, const char* source) {
   else if (!strcmp(type, "get_state")) { ack(id, true); publishState(); }
   else if (!strcmp(type, "open_portal")) { ack(id, true); netOpenPortal(); }
   else if (!strcmp(type, "reboot")) { ack(id, true); delay(500); ESP.restart(); }
-  else ack(id, false, "unknown_type");
+  else { logf('w', "Onbekend commando: %s.", type); ack(id, false, "unknown_type"); }
 }
 
 void cloudBegin() {
@@ -212,10 +214,12 @@ void cloudButton(const char* press) {
   JsonDocument doc;
   doc["type"] = "button"; doc["press"] = press;
   doc["queued"] = !cloudConnected(); doc["age_ms"] = 0;
+  logf('i', "Knop: %s%s", press, cloudConnected() ? "." : " (offline, wordt bewaard).");
   if (!cloudConnected()) ledFlash(0xFF0000, 1);
   publishEvent(doc);
 }
 void cloudJobStatus(const String& jobId, const char* st, const char* error) {
+  if (error) logf('e', "Print %s mislukt: %s.", jobId.substring(0, 8).c_str(), error);
   if (!strcmp(st, "printed") && !rememberJob(jobId)) { httpMarkStorageFault(); return; }
   if (strcmp(st, "printing")) {  // terminal: printed or failed
     xSemaphoreTake(jobsLock, portMAX_DELAY);

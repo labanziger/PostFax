@@ -1,4 +1,20 @@
-# Slip / PostFax HTTPS firmware 0.2.0
+# Slip / PostFax HTTPS firmware 0.3.0
+
+## What changed in 0.3.0
+
+- **Bitmaps download in chunks.** Each 256-row (12 KB) chunk is one short HTTPS Range request, read fully into RAM before it goes to the printer, with three tries per chunk. In 0.2, a single TLS stream stayed open while the 9600-baud printer worked. A stall halfway cut slips off after the first lines (for example, the claim slip printed its greeting but not the QR). A slip that still breaks off prints "onderbroken" and goes back into the queue.
+- **One TLS session at a time** (`TlsLock`). The poll, the bitmap chunks and OTA take turns instead of competing for heap.
+- **No more permanent stops.**
+  - A refused session (HTTP 400/403) retries every minute, where 0.2 blocked until a reboot.
+  - A full event buffer forgets its oldest button or ack event, where 0.2 froze the transport.
+  - Corrupt saved results are dropped.
+  - A batch the server rejects three times is skipped.
+- **Device log.** Every exchange carries up to 25 log lines in `logs`: boot reason, Wi-Fi, cloud status with HTTP codes, print timing and errors, paper, CTS, OTA. They show in the admin portal under *Logboek*.
+- **Defaults.**
+  - The cloud URL defaults to `https://post-fax.vercel.app` when it is empty.
+  - `firmware.bin` carries a `POSTFAX-FW|version|board|` marker, which the admin upload reads.
+  - The CA bundle adds GTS Root R4 and ISRG Root X1/X2 as fallbacks.
+- **Unchanged:** the partition table (`min_spiffs.csv`), NVS layout, device ID and secret, and the protocol (v1).
 
 Production copy of the original Slip source, implementing the parent repository's [HTTPS v1 contract](../docs/DEVICE-HTTPS-V1.md). The original `C:/Users/laban/Downloads/printer/printer` and archived `docs/firmware-reference` are unchanged. No board has been flashed or factory-reset.
 
@@ -13,7 +29,7 @@ Production copy of the original Slip source, implementing the parent repository'
 
 ## TLS
 
-`certs/ca.pem` is the public GTS Root R1 CA, obtained from Node's bundled Mozilla trust store after verified TLS inspection of `post-fax.vercel.app`. The CA manifest records observed chain, fingerprints and validity. This is a public certificate, not a credential. The server currently presents `*.vercel.app` via Google WR1, with GTS Root R1 available through a cross-signed chain. Firmware trusts the self-signed GTS Root R1 anchor.
+`certs/ca.pem` is the public GTS Root R1 CA plus fallback roots (GTS Root R4, ISRG Root X1/X2), obtained from Node's bundled Mozilla trust store after verified TLS inspection of `post-fax.vercel.app`. The CA manifest records observed chain, fingerprints and validity. This is a public certificate, not a credential. The server currently presents `*.vercel.app` via Google WR1, with GTS Root R1 available through a cross-signed chain. Firmware trusts the self-signed GTS Root R1 anchor.
 
 Missing CA or trustworthy NTP time fails closed. API, bitmap and OTA HTTPS certificates and hostnames must verify. Downloads stay on the configured origin, with exact Content-Length and identity encoding; redirects and chunked/compressed downloads are rejected. There is no `setInsecure` path.
 

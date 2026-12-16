@@ -17,6 +17,23 @@ bool tlsConfigure(WiFiClientSecure& client) {
   return true;
 }
 
+namespace {
+SemaphoreHandle_t tlsMutex() {
+  static SemaphoreHandle_t mutex = xSemaphoreCreateMutex();  // created by tlsBegin() in setup()
+  return mutex;
+}
+}  // namespace
+
+void tlsBegin() { tlsMutex(); }
+
+TlsLock::TlsLock(uint32_t waitMs) {
+  SemaphoreHandle_t mutex = tlsMutex();
+  ok = mutex && xSemaphoreTake(mutex, waitMs == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(waitMs)) == pdTRUE;
+}
+TlsLock::~TlsLock() {
+  if (ok) xSemaphoreGive(tlsMutex());
+}
+
 bool tlsAllowedUrl(const String& url) {
   // Portal edits happen on the main task while a download uses another task.
   // Read the canonical origin under the transport lock, never a mutable String.

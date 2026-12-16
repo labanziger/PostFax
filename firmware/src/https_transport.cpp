@@ -7,6 +7,7 @@
 #include <esp_timer.h>
 #include <time.h>
 #include "cloud.h"
+#include "logbuf.h"
 #include "printer.h"
 #include "settings.h"
 #include "tls.h"
@@ -29,6 +30,19 @@ QueueHandle_t inbox;
 TaskHandle_t networkTaskHandle = nullptr;
 volatile bool connected = false, wakeRequested = true, reconfigure = false, blocked = false, storageFault = false;
 const char* volatile status = "disabled";
+
+// Status changes go to the device log, so the admin portal shows why a printer is offline.
+void setStatus(const char* next, int code = 0) {
+  if (strcmp(status, next)) {
+    if (!strcmp(next, "connected")) logf('i', "Cloud verbonden.");
+    else if (!strcmp(next, "connecting")) logf('i', "Cloudsessie gestart.");
+    else if (!strcmp(next, "no_wifi") || !strcmp(next, "waiting_for_time")) logf('i', "Cloud: %s.", next);
+    else if (code > 0) logf('w', "Cloud: %s (HTTP %d).", next, code);
+    else if (code < 0) logf('w', "Cloud: %s (%s).", next, HTTPClient::errorToString(code).c_str());
+    else logf('w', "Cloud: %s.", next);
+  }
+  status = next;
+}
 
 String randomId() {
   char result[33];
@@ -58,7 +72,7 @@ bool persistLocked() {
   if (!prefs.begin("postfax_http", false)) return false;
   bool ok = prefs.putString("terminal", json) == json.length();
   prefs.end();
-  if (!ok) { storageFault = true; status = "storage_error"; }
+  if (!ok) { storageFault = true; logf('e', "Kon printbevestigingen niet in flash bewaren."); }
   return ok;
 }
 void removeAtLocked(size_t at) {
@@ -76,9 +90,16 @@ void loadTerminals() {
   String json = prefs.getString("terminal", "[]");
   prefs.end();
   JsonDocument saved;
-  if (deserializeJson(saved, json) || !saved.is<JsonArray>() || saved.size() > postfax::TerminalSlots) { storageFault = true; return; }
+  // Corrupt storage used to stop the transport for good. Keep what is readable,
+  // drop the rest and carry on: the cloud times out anything it never hears about.
+  if (deserializeJson(saved, json) || !saved.is<JsonArray>()) {
+    logf('e', "Opgeslagen printbevestigingen onleesbaar, gewist.");
+    if (prefs.begin("postfax_http", false)) { prefs.remove("terminal"); prefs.end(); }
+    return;
+  }
   for (JsonObjectConst value : saved.as<JsonArrayConst>()) {
-    if (!isTerminal(value) || !postfax::hexId(value["boot_id"] | "") || !value["seq"].is<uint32_t>() || !value["seq"].as<uint32_t>()) { storageFault = true; return; }
+    if (count >= postfax::TerminalSlots) break;
+    if (!isTerminal(value) || !postfax::hexId(value["boot_id"] | "") || !value["seq"].is<uint32_t>() || !value["seq"].as<uint32_t>()) continue;
     String encoded;
     serializeJson(value, encoded);
     events[count++] = {encoded, String(value["boot_id"].as<const char*>()), value["seq"].as<uint32_t>(), 0, true, true};
@@ -87,6 +108,7 @@ void loadTerminals() {
 struct HttpResult { int code = 0; String body; uint32_t retryMs = 0; };
 HttpResult post(const String& base, const char* path, const String& body, const String& token) {
   HttpResult result;
+  TlsLock tls;  // never alongside a bitmap or firmware download
   WiFiClientSecure client;
   if (!tlsConfigure(client)) return result;
   HTTPClient request;
@@ -120,6 +142,8 @@ HttpResult post(const String& base, const char* path, const String& body, const 
   if (result.code == 200 && size > 0 && size < (int)postfax::MaxResponse && !request.header("Transfer-Encoding").length() && (!encoding.length() || encoding == "identity")) {
     result.body = request.getString();
     if (result.body.length() != (size_t)size) result.body = "";
+  } else if (result.code >= 400 && size > 0 && size < 600) {
+    result.body = request.getString();  // the server's error message, for the log
   }
   request.end();
   return result;
@@ -135,7 +159,9 @@ void networkTask(void*) {
   String token;
   uint64_t expires = 0;
   uint32_t nextAt = 0;
-  unsigned failures = 0;
+  unsigned failures = 0, badRequests = 0;
+  bool logsPaused = false;
+  uint32_t logsPausedAt = 0;
   for (;;) {
     // Atomically consume wake/config flags relative to the main/printer tasks.
     // A read-then-clear of a volatile flag can otherwise lose a physical press.
@@ -149,19 +175,21 @@ void networkTask(void*) {
     uint32_t now = millis();
     if (urgent && connected && !failures) nextAt = now;
     if (blocked || !postfax::due(now, nextAt)) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }
-    if (WiFi.status() != WL_CONNECTED) { connected = false; status = "no_wifi"; markButtonsRetried(); nextAt = now + 2000; vTaskDelay(pdMS_TO_TICKS(100)); continue; }
-    if (!tlsCaPem()) { connected = false; status = "no_ca"; nextAt = now + 5000; continue; }
-    if (time(nullptr) < postfax::MinimumClock) { connected = false; status = "waiting_for_time"; nextAt = now + 1000; continue; }
+    if (WiFi.status() != WL_CONNECTED) { connected = false; setStatus("no_wifi"); markButtonsRetried(); nextAt = now + 2000; vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+    if (!tlsCaPem()) { connected = false; setStatus("no_ca"); nextAt = now + 5000; continue; }
+    if (time(nullptr) < postfax::MinimumClock) { connected = false; setStatus("waiting_for_time"); nextAt = now + 1000; continue; }
     String base, id, secret, snapshot;
     xSemaphoreTake(lock, portMAX_DELAY);
     base = origin; id = deviceId; secret = deviceSecret; snapshot = stateJson;
     xSemaphoreGive(lock);
-    if (!validOrigin(base)) { connected = false; blocked = true; status = "invalid_url"; continue; }
+    if (!validOrigin(base)) { connected = false; blocked = true; setStatus("invalid_url"); continue; }
     if (!snapshot.length() || uxQueueSpacesAvailable(inbox) < postfax::MaxCommands) { nextAt = now + 100; continue; }
-    if (storageFault) { connected = false; status = "storage_error"; nextAt = now + 5000; continue; }
+    // A storage fault no longer stops the transport: it only refuses new print jobs
+    // (httpReservePrint), and clears itself once the event queue has drained.
     HttpResult response;
-    bool ok = false;
+    bool ok = false, sessionRequest = false;
     if (!token.length() || (uint64_t)time(nullptr) * 1000 + 60000 >= expires) {
+      sessionRequest = true;
       JsonDocument session;
       session["v"] = 1; session["device_id"] = id; session["secret"] = secret; session["boot_id"] = bootId;
       String body; serializeJson(session, body);
@@ -171,7 +199,7 @@ void networkTask(void*) {
       uint64_t localTime = (uint64_t)time(nullptr) * 1000ULL;
       if (response.code == 200 && !deserializeJson(decoded, response.body) && decoded["v"] == 1 && goodToken(decoded["token"] | "") && decoded["expires_at"].is<uint64_t>() && decoded["server_time_ms"].is<uint64_t>() && postfax::clockWithinRequest(sessionSentTime, localTime, decoded["server_time_ms"].as<uint64_t>()) && decoded["expires_at"].as<uint64_t>() > decoded["server_time_ms"].as<uint64_t>() && decoded["expires_at"].as<uint64_t>() <= decoded["server_time_ms"].as<uint64_t>() + 3605000ULL) {
         token = decoded["token"].as<const char*>(); expires = decoded["expires_at"].as<uint64_t>();
-        failures = 0; nextAt = millis(); status = "connecting";
+        failures = 0; nextAt = millis(); setStatus("connecting");
         continue;
       }
     } else {
@@ -190,8 +218,33 @@ void networkTask(void*) {
         events[i].attempted = true;
       }
       xSemaphoreGive(lock);
+      if (logsPaused && millis() - logsPausedAt > 600000) logsPaused = false;
+      JsonArray logs = exchange["logs"].to<JsonArray>();
+      uint32_t logSeq = logsPaused ? 0 : logCollect(logs, 25);
+      bool sentLogs = logs.size() > 0;
+      if (!sentLogs) exchange.remove("logs");
       String body; serializeJson(exchange, body);
       response = post(base, "/api/device/v1/exchange", body, token);
+      if (response.code == 400 && sentLogs) {
+        // A server without the `logs` field (before the friends edition) refuses the
+        // whole request. Keep the printer working; try logs again in ten minutes.
+        logsPaused = true; logsPausedAt = millis();
+        logf('w', "Server neemt geen logregels aan, 10 min zonder logs.");
+      }
+      if (response.code == 400 && ++badRequests >= 3) {
+        // The server keeps refusing this batch. Drop what was sent instead of retrying
+        // the same request forever; the cloud's own timeouts recover the jobs.
+        logf('e', "Server weigert berichten (HTTP 400), %u events overgeslagen.", (unsigned)sentCount);
+        xSemaphoreTake(lock, portMAX_DELAY);
+        bool terminalChanged = false;
+        for (size_t j = 0; j < sentCount; ++j) for (size_t i = 0; i < count; ++i) {
+          if (events[i].boot == sentBoot[j] && events[i].seq == sentSeq[j]) { terminalChanged |= events[i].terminal; removeAtLocked(i); break; }
+        }
+        if (terminalChanged) persistLocked();
+        xSemaphoreGive(lock);
+        logAck(logSeq);
+        badRequests = 0;
+      }
       JsonDocument decoded;
       bool valid = response.code == 200 && !deserializeJson(decoded, response.body) && decoded["v"] == 1 && decoded["acknowledged_events"].is<JsonArray>() && decoded["commands"].is<JsonArray>() && decoded["commands"].size() <= postfax::MaxCommands && decoded["acknowledged_events"].size() <= sentCount && decoded["next_poll_ms"].is<uint32_t>() && decoded["next_poll_ms"].as<uint32_t>() >= 1000 && decoded["next_poll_ms"].as<uint32_t>() <= 60000 && decoded["server_time_ms"].is<uint64_t>();
       if (valid) for (JsonObjectConst ack : decoded["acknowledged_events"].as<JsonArrayConst>()) {
@@ -218,10 +271,12 @@ void networkTask(void*) {
             if (events[i].boot == ack["boot_id"].as<const char*>() && events[i].seq == ack["seq"].as<uint32_t>()) { terminalChanged |= events[i].terminal; removeAtLocked(i); break; }
           }
           bool persisted = !terminalChanged || persistLocked();
+          if (storageFault && persisted && count == 0 && persistLocked()) { storageFault = false; logf('i', "Opslag weer in orde."); }
           bool more = count > 0;
           xSemaphoreGive(lock);
-          for (size_t i = 0; persisted && i < commandCount; ++i) { if (xQueueSend(inbox, &commands[i], 0) != pdTRUE) { free(commands[i]); storageFault = true; } commands[i] = nullptr; }
-          connected = !storageFault; status = storageFault ? "storage_error" : "connected"; failures = 0;
+          logAck(logSeq);
+          for (size_t i = 0; persisted && i < commandCount; ++i) { if (xQueueSend(inbox, &commands[i], 0) != pdTRUE) { free(commands[i]); logf('w', "Commando overgeslagen: wachtrij vol."); } commands[i] = nullptr; }
+          connected = true; setStatus("connected"); failures = 0; badRequests = 0;
           nextAt = millis() + (more ? 1000 : decoded["next_poll_ms"].as<uint32_t>());
           ok = true;
         }
@@ -229,12 +284,17 @@ void networkTask(void*) {
       }
     }
     if (!ok) {
+      // Never give up for good: a rejected session or request used to block the
+      // transport until a reboot. Now it re-sessions and retries, slower if refused.
       connected = false; markButtonsRetried();
-      if (response.code == 401) { token = ""; expires = 0; }
-      if (response.code == 403) { blocked = true; token = ""; status = "auth_failed"; }
-      else if (response.code == 400) { blocked = true; status = "protocol_error"; }
-      else status = "retrying";
-      nextAt = millis() + postfax::backoff(++failures, esp_random(), response.retryMs);
+      if (response.code >= 400 && response.body.length()) logf('w', "Server: %.90s", response.body.c_str());
+      uint32_t wait = postfax::backoff(++failures, esp_random(), response.retryMs);
+      if (response.code == 401 || response.code == 403 || response.code == 400) { token = ""; expires = 0; }
+      if (response.code == 403) setStatus("auth_failed", 403);
+      else if (response.code == 400) setStatus("protocol_error", 400);
+      else setStatus("retrying", response.code);
+      if (sessionRequest && (response.code == 403 || response.code == 400) && wait < 60000) wait = 60000;
+      nextAt = millis() + wait;
     }
     vTaskDelay(pdMS_TO_TICKS(20));
   }
@@ -251,9 +311,14 @@ bool httpQueueEvent(JsonDocument& event) {
     JsonDocument old;
     if (terminal && !deserializeJson(old, events[i].json) && old["type"] == event["type"] && old["job_id"] == event["job_id"] && old["status"] == event["status"] && old["version"] == event["version"]) { wakeRequested = true; xSemaphoreGive(lock); return true; }
   }
-  if (terminal && terminals >= postfax::TerminalSlots) { storageFault = true; xSemaphoreGive(lock); return false; }
-  if (!terminal && count - terminals >= postfax::VolatileSlots) { storageFault = true; xSemaphoreGive(lock); return false; }
-  if (count >= Slots) { storageFault = true; xSemaphoreGive(lock); return false; }
+  if (terminal && terminals >= postfax::TerminalSlots) { storageFault = true; xSemaphoreGive(lock); logf('e', "Geen ruimte voor printbevestiging."); return false; }
+  if (!terminal && count - terminals >= postfax::VolatileSlots) {
+    // Offline for a while (button presses, acks): forget the oldest ordinary event
+    // instead of freezing the whole transport, as 0.2 did.
+    for (size_t i = 0; i < count; ++i) if (!events[i].terminal) { removeAtLocked(i); break; }
+    logf('w', "Eventbuffer vol, oudste event vergeten.");
+  }
+  if (count >= Slots) { xSemaphoreGive(lock); return false; }
   event["v"] = 1; event["boot_id"] = bootId; event["seq"] = ++sequence; event["uptime_ms"] = (uint64_t)esp_timer_get_time() / 1000ULL;
   if (time(nullptr) >= postfax::MinimumClock) event["ts"] = (uint64_t)time(nullptr) * 1000ULL;
   String json; serializeJson(event, json);
