@@ -123,7 +123,7 @@ function deviceDetail(d) {
     </form>
     <details data-key="expert-${esc(d.id)}"><summary>Expertinstellingen (JSON)</summary>
       <form data-form="admin-config" data-id="${esc(d.id)}">
-        <label class="field"><span>Velden: name, led_max, printer_baud, heat {enabled,dots,time,interval}, button_normally_closed, low_tx_power</span><textarea name="settings" required placeholder='{"led_max":96}'></textarea></label>
+        <label class="field"><span>Velden: name, led_max, printer_baud, heat {enabled,dots,time,interval}, button_normally_closed, low_tx_power. Firmware 0.4+: server_url, print_low_priority, print_prefetch</span><textarea name="settings" required placeholder='{"led_max":96}'></textarea></label>
         <button class="button small secondary" type="submit" ${off}>Versturen</button>
       </form>
       ${d.settings ? `<pre class="admin-data">${esc(JSON.stringify(d.settings, null, 2))}</pre>` : ''}
@@ -320,7 +320,10 @@ export const adminForms = {
   'admin-config': async (data, form) => {
     let settings;
     try { settings = JSON.parse(data.settings); } catch { throw new Error('Dat is geen geldige JSON.'); }
-    if (!(await confirmAction('Instellingen versturen?', 'Een verkeerde baudrate of warmte-instelling kan het printen verstoren.'))) return;
+    const moving = typeof settings.server_url === 'string';
+    if (!(await confirmAction(moving ? 'Printer naar andere server verhuizen?' : 'Instellingen versturen?', moving
+      ? `De printer meldt zich eerst bij ${settings.server_url} aan en wisselt alleen als dat lukt. Daarna verschijnt hij hier niet meer, tenzij die server dezelfde database gebruikt.`
+      : 'Een verkeerde baudrate of warmte-instelling kan het printen verstoren.', moving ? 'Verhuizen' : undefined))) return;
     await api(`/api/admin/devices/${form.dataset.id}/config`, {...settings, confirm: true});
     toast('Instellingen verstuurd.');
   },

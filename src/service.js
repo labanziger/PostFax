@@ -74,13 +74,15 @@ export class PostFaxService {
     if(pulse && deviceAvailable(d))await this.addCommand(tx,id,'led',{effect:'pulse',color:GREEN,brightness:200,period_ms:1200,duration_ms:2400});
   }
   // What a `led_state` printer should show: the base, plus the newest timed effect (glow or
-  // pulse) made since the base last changed and not yet over. `until_ms` is server time;
-  // the printer compares it with `server_time_ms` from the same reply.
+  // pulse) made since the base last changed and not yet over. Like a command, an effect
+  // starts when the printer first hears of it (sent_at), not when it was made: a 2.4 s
+  // pulse would otherwise be over before a 15 s poll. `until_ms` is server time; the
+  // printer compares it with `server_time_ms` from the same reply.
   async declaredLed(d) {
     const [effect,color=GREEN]=String(d.desired_led||'off').split('|');
     const base={effect,color,brightness:200,period_ms:d.owner_id?2000:3500};
-    const c=await this.db.one("SELECT id,payload,created_at FROM commands WHERE device_id=$1 AND type='led' AND (payload->>'duration_ms')::bigint>0 AND created_at>=$2 ORDER BY created_at DESC,id DESC LIMIT 1",[d.id,Number(d.desired_led_at||0)]);
-    const until=c?Number(c.created_at)+Number(c.payload.duration_ms):0;
+    const c=await this.db.one("SELECT id,payload,created_at,sent_at FROM commands WHERE device_id=$1 AND type='led' AND (payload->>'duration_ms')::bigint>0 AND created_at>=$2 ORDER BY created_at DESC,id DESC LIMIT 1",[d.id,Number(d.desired_led_at||0)]);
+    const until=c?Number(c.sent_at??now())+Number(c.payload.duration_ms):0;
     const overlay=until>now()?{id:c.id,effect:c.payload.effect,color:c.payload.color,brightness:c.payload.brightness,period_ms:c.payload.period_ms,until_ms:until}:null;
     return {base,overlay};
   }
@@ -569,7 +571,7 @@ export class PostFaxService {
         }
         const d=devices.find(d=>d.id===c.device_id);
         // A `led_state` printer gets its LED in the poll reply; the command is only a record.
-        if(c.type==='led' && ledDeclared(d)){await tx.query("UPDATE commands SET state='completed',error='declared' WHERE id=$1",[c.id]);continue;}
+        if(c.type==='led' && ledDeclared(d)){await tx.query("UPDATE commands SET state='completed',error='declared',sent_at=$2 WHERE id=$1",[c.id,now()]);continue;}
         const count=counts.get(c.device_id)||0;
         if(count>=4)continue;
         if(!deviceAvailable(d))continue;

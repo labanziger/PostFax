@@ -256,6 +256,24 @@ test('Upkeep rides on polls: one printer\'s poll marks a silent printer offline,
   assert.equal((await db.one('SELECT online FROM devices WHERE id=$1',[busy.id])).online,true);
 });
 
+test('Moving a printer to another server needs firmware that can, and a confirmation',async t=>{
+  const r=await setup(t),{alice}=await friends(r);
+  const old=new HttpsSlipSimulator(r.base,{id:'slip-0000000000c1',secret:'c1'.repeat(16)}),next=new HttpsSlipSimulator(r.base,{id:'slip-0000000000c2',secret:'c2'.repeat(16),declared:true,caps:['led_state','server_url','print_tuning']});
+  for(const sim of [old,next]){await sim.session();await sim.settle();}
+  const move={server_url:'https://postfax.example.org',confirm:true};
+  await alice.request(`/api/admin/devices/${old.id}/config`,move,409);
+  await alice.request(`/api/admin/devices/${old.id}/config`,{print_prefetch:true,confirm:true},409);
+  await alice.request(`/api/admin/devices/${old.id}/config`,{led_max:90,confirm:true});
+  await alice.request(`/api/admin/devices/${next.id}/config`,{server_url:'https://postfax.example.org'},400);
+  await alice.request(`/api/admin/devices/${next.id}/config`,{server_url:'http://postfax.example.org',confirm:true},400);
+  await alice.request(`/api/admin/devices/${next.id}/config`,{server_url:'https://evil@postfax.example.org',confirm:true},400);
+  await alice.request(`/api/admin/devices/${next.id}/config`,move);
+  await alice.request(`/api/admin/devices/${next.id}/config`,{print_prefetch:true,print_low_priority:false,confirm:true});
+  const sent=await r.db.rows("SELECT payload FROM commands WHERE device_id=$1 AND type='config' ORDER BY created_at",[next.id]);
+  assert.equal(sent[0].payload.server_url,'https://postfax.example.org');assert.equal(sent[0].payload.confirm,undefined);
+  assert.equal(sent[1].payload.print_prefetch,true);
+});
+
 test('An event type from newer firmware is acknowledged and logged once, not refused',async t=>{
   const r=await setup(t),sim=new HttpsSlipSimulator(r.base,{id:'slip-0000000000f1',secret:'f1'.repeat(16)});
   await sim.session();await sim.settle();
@@ -288,6 +306,14 @@ for(const declared of [false,true])test(`Waves give way to mail, come back after
   await alice.request('/api/messages',{recipient_id:b.id,...bitmap()},201);await pb.settle();
   assert.equal(pb.led,'solid');assert.notEqual(pb.glow?.color,'#FF2E88');
   if(declared){
+    // A short pulse starts when the printer hears of it, not when it was made: a printer
+    // polling every 15 s still shows the new-mail pulse.
+    await alice.request('/api/messages',{recipient_id:b.id,...bitmap()},201);
+    // As if all of it happened 10 s ago and the printer only polls now.
+    await db.query("UPDATE commands SET created_at=created_at-10000,sent_at=sent_at-10000 WHERE type='led' AND device_id=$1",[pb.id]);
+    await db.query('UPDATE devices SET desired_led_at=desired_led_at-10000 WHERE id=$1',[pb.id]);
+    const glowsBefore=pb.glows.length;await pb.exchange();
+    assert.ok(pb.glows.length>glowsBefore,'pulse shown');assert.equal(pb.glows.at(-1).effect,'pulse');
     // Declared: no LED command ever goes out, and a printer that drifted is corrected by
     // the next reply without any reconciliation bookkeeping.
     assert.equal(pb.ledCommands,0);

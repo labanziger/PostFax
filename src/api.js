@@ -391,9 +391,18 @@ export function createApp(service,config,simulators=new Map()) {
     res.json(result);
   }));
   app.post('/api/admin/devices/:id/config',auth,admin,requestLimiter(10),asyncRoute(async(req,res)=>{
-    const data=z.object({name:z.string().max(32).optional(),led_max:z.number().int().min(0).max(255).optional(),printer_baud:z.number().int().min(1200).max(921600).optional(),heat:z.object({enabled:z.boolean(),dots:z.number().int().min(0).max(255),time:z.number().int().min(0).max(255),interval:z.number().int().min(0).max(255)}).optional(),button_normally_closed:z.boolean().optional(),low_tx_power:z.boolean().optional(),confirm:z.literal(true).optional()}).strict().parse(req.body);
-    delete data.confirm;requireThat(Object.keys(data).length>0,400,'Geen instelling opgegeven.');
-    await db.tx(async tx=>{const d=await tx.one('SELECT * FROM devices WHERE id=$1',[req.params.id]);requireThat(deviceAvailable(d),409,'Printer is offline.');await service.addCommand(tx,d.id,'config',data);await service.audit(tx,req.user.id,'expert_config',d.id);service.log(d.id,'info',`Instellingen gewijzigd door @${req.user.username}: ${JSON.stringify(data)}`);});res.json({ok:true});
+    const data=z.object({name:z.string().max(32).optional(),led_max:z.number().int().min(0).max(255).optional(),printer_baud:z.number().int().min(1200).max(921600).optional(),heat:z.object({enabled:z.boolean(),dots:z.number().int().min(0).max(255),time:z.number().int().min(0).max(255),interval:z.number().int().min(0).max(255)}).optional(),button_normally_closed:z.boolean().optional(),low_tx_power:z.boolean().optional(),
+      // Firmware 0.4+: move the printer to another server (an https origin, same rules as the firmware).
+      server_url:z.string().max(200).regex(/^https:\/\/[^/?#@\\\s]+$/).optional(),
+      print_low_priority:z.boolean().optional(),print_prefetch:z.boolean().optional(),
+      confirm:z.literal(true).optional()}).strict().parse(req.body);
+    const confirmed=data.confirm===true;delete data.confirm;requireThat(Object.keys(data).length>0,400,'Geen instelling opgegeven.');
+    requireThat(!data.server_url||confirmed,400,'Bevestig het wisselen van server.');
+    await db.tx(async tx=>{const d=await tx.one('SELECT * FROM devices WHERE id=$1',[req.params.id]);requireThat(deviceAvailable(d),409,'Printer is offline.');
+      // Older firmware acks unknown keys without acting on them: refuse instead of a false "ok".
+      const caps=Array.isArray(d.state?.caps)?d.state.caps:[];
+      requireThat(!data.server_url||caps.includes('server_url'),409,'Deze firmware kan nog niet van server wisselen (0.4 of nieuwer nodig).');
+      requireThat((data.print_low_priority===undefined&&data.print_prefetch===undefined)||caps.includes('print_tuning'),409,'Deze firmware kent deze printinstellingen nog niet (0.4 of nieuwer nodig).');await service.addCommand(tx,d.id,'config',data);await service.audit(tx,req.user.id,'expert_config',d.id);service.log(d.id,'info',`Instellingen gewijzigd door @${req.user.username}: ${JSON.stringify(data)}`);});res.json({ok:true});
   }));
   app.post('/api/admin/firmware/inspect',auth,admin,requestLimiter(20),asyncRoute(async(req,res)=>{
     const data=z.object({head:z.string().max(400000)}).parse(req.body);
