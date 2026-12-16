@@ -1,4 +1,4 @@
-# POSTFAX — The internet, on paper.
+# PostFax
 
 PostFax draait als beperkte HTTPS-pilot op **https://post-fax.vercel.app**: website, API en renderer op Vercel; PostgreSQL, privébestanden en gepland onderhoud op Supabase. Accounts zijn alleen met een eenmalige uitnodiging toegankelijk. Printer-enrollment is beperkt tot de twee opgegeven device-IDs. Printers praten uitsluitend HTTPS-polling (`/api/device/v1`); de oude MQTT-route is verwijderd.
 

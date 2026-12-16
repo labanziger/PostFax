@@ -31,7 +31,7 @@ const badge = ([cls, label]) => `<span class="badge ${cls}">${esc(label)}</span>
 // ---------- routing ----------
 const ALIASES = {'/printing-room':'/send', '/dispatch':'/sent', '/press':'/printer', '/claim':'/printer'};
 const route = (path = location.pathname) => path.startsWith('/admin') ? '/admin' : ALIASES[path] || path;
-const TITLES = {'/':'POSTFAX — The internet, on paper.', '/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax'};
+const TITLES = {'/':'PostFax','/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax'};
 
 const firstName = u => String(u?.display_name || u?.username || '?').split(' ')[0];
 const buzz = pattern => { try { navigator.vibrate?.(pattern); } catch { /* not supported */ } };
@@ -49,28 +49,52 @@ function shell() {
   const nav = user ? [['/send','Stuur','send'], ['/friends','Vrienden','friends', incoming, waved], ['/sent','Verzonden','sent'], ['/printer','Printer','printer', waiting || (state.devices.length ? 0 : '!')], ...(state.session.admin ? [['/admin','Beheer','admin']] : [])] : [];
   const link = ([href, label, icon, count, dot], cls) => `<a href="${href}" data-route class="${cls}" ${current === href ? 'aria-current="page"' : ''}>${cls === 'tab' ? icons[icon] : ''}<span>${label}</span>${count ? `<span class="count">${esc(count)}</span>` : dot ? '<span class="wave-dot" title="Iemand zwaaide naar je"></span>' : ''}</a>`;
   patch('#site-header', `<div class="masthead">
-    <a href="/" data-route class="brand" aria-label="PostFax">POSTFAX<small>THE INTERNET, ON PAPER.</small></a>
+    <a href="/" data-route class="brand" aria-label="PostFax">POSTFAX</a>
     <nav class="main-nav" aria-label="Hoofdnavigatie">${nav.map(n => link(n, 'nav')).join('')}</nav>
-    ${user ? `<a href="/account" data-route class="account-link" aria-label="Account">${avatar(user)}<span class="account-name">@${esc(user.username)}</span></a>` : '<a href="/account" data-route class="button small">Inloggen</a>'}
+    ${user ? `<a href="/account" data-route class="account-link" aria-label="Account">${avatar(user)}<span class="account-name">@${esc(user.username)}</span></a>` : current === '/' ? '<a href="/account?inloggen" data-route class="button small">Inloggen</a>' : ''}
   </div>`);
   // patch() skips identical markup: polls call shell() every few seconds, and replacing
   // the tab bar mid-tap would swallow the tap on a phone.
   patch('#tabbar', user ? nav.map(n => link(n, 'tab')).join('') : '');
   document.body.classList.toggle('has-tabbar', !!user);
-  patch('#site-footer', `<a href="/" data-route class="brand">POSTFAX</a><p>Make friends. Send paper.<br>Geen feed. Geen likes. Gewoon post.</p>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}`);
+  patch('#site-footer', `<a href="/" data-route class="brand">POSTFAX</a>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}`);
 }
-const pageTop = (kicker, title, copy) => `<div class="page-top"><div><span class="eyebrow">${kicker}</span><h1>${title}</h1></div>${copy ? `<p>${copy}</p>` : ''}</div>`;
+const pageTop = title => `<div class="page-top"><h1 class="inked">${title}</h1></div>`;
 
 // ---------- pages ----------
+const shortDate = (t = Date.now()) => new Date(t).toLocaleDateString('nl-NL', {day:'numeric', month:'short'}).replace('.', '').toUpperCase();
 function frontPage() {
-  return `<section class="front-hero"><div class="hero-inner"><div><div class="hero-kicker">EEN KLEIN NETWERK VOOR ECHTE POST</div><h1>MAKE<br>FRIENDS.<br><span class="cutout">SEND PAPER.</span></h1><p class="hero-copy">Een foto. Een lief briefje. Een bijzonder slecht gedicht. Van jouw scherm naar de printer van een vriend.</p><div class="actions"><a class="button yellow" href="/account" data-route>Doe mee</a><a href="#how-it-works" class="small-copy">Hoe werkt dat?</a></div></div><div class="hero-art" role="img" aria-label="Een groene PostFax-printer met een papieren brief"><div class="art-postmark">SPECIAL<br>DELIVERY<br>✳ POSTFAX ✳</div><div class="art-note">Zomaar.<br>Omdat ik aan<br>je dacht. ♡</div><div class="art-paper"><div class="paper-head">DEAR<br>HUMAN,</div><p>De wereld kan wel<br>wat goede post<br>gebruiken.</p><div class="paper-flower">✳ &nbsp; ♡ &nbsp; ✳</div></div><div class="printer-illustration"><div class="printer-top"></div><div class="printer-face">POSTFAX<div class="printer-led"></div><div class="printer-button"></div></div></div><div class="art-stamp">58 MM<br>OF HUMAN<br>CONNECTION</div><div class="art-caption">You've got actual mail.</div></div></div></section><div class="ticker">LESS SCROLLING. &nbsp;✳&nbsp; MORE CORRESPONDENCE. &nbsp;✳&nbsp; NO FEED. JUST PAPER.</div><section class="intro-grid" id="how-it-works"><div><span class="eyebrow">VAN DIGITAAL NAAR IETS ECHTS</span><h2>De beste<br>berichten<br>hebben randen.</h2><p class="editorial-copy">Niet alles hoeft op een scherm te blijven. PostFax maakt van een klein digitaal gebaar iets dat je kunt vasthouden.</p></div><div class="steps"><article class="step"><div class="step-symbol">✳</div><div><h3>Maak een vriend.</h3><p>Koppel je printer, zoek elkaar op en accepteer het vriendschapsverzoek.</p></div></article><article class="step"><div class="step-symbol">✎</div><div><h3>Maak iets persoonlijks.</h3><p>Schrijf, plak foto's en stickers en teken direct op het papier. Wat je ziet, wordt geprint.</p></div></article><article class="step"><div class="step-symbol">●</div><div><h3>Laat het even wachten.</h3><p>De led van je vriend wordt groen. Eén druk op de knop en je post rolt eruit.</p></div></article></div></section>`;
+  return `<section class="front-hero"><div class="hero-inner">
+    <div class="hero-text">
+      <h1 class="inked">STUUR<br><span class="cutout">PAPIER.</span></h1>
+      <p class="hero-copy">Schrijf, teken of plak een foto. Het rolt uit de bonprinter van een vriend.</p>
+      <div class="actions"><a class="button yellow big" href="/account?nieuw" data-route>Account maken</a><a class="button ghost big" href="/account?inloggen" data-route>Inloggen</a></div>
+    </div>
+    <div class="hero-art" aria-hidden="true">
+      <div class="art-postmark"><span>POSTFAX</span><strong>${esc(shortDate())}</strong><span>58 MM</span></div>
+      <div class="art-machine">
+        <div class="art-window"><div class="art-paper"><div class="paper-head">POSTFAX VAN @vriend · ${esc(shortDate())}</div><div class="paper-big">HOI!</div>
+          <svg class="paper-doodle" viewBox="0 0 120 60"><circle cx="30" cy="30" r="22"/><path d="M21 25v2M39 25v2M20 36c6 7 14 7 20 0"/><path d="M70 40c4-14 10-22 14-22s6 7 2 12-12 8-6 12 14-4 20-14"/></svg></div></div>
+        <div class="printer-illustration"><div class="printer-top"></div><div class="printer-face">POSTFAX<div class="printer-led"></div><div class="printer-button"></div></div></div>
+      </div>
+    </div>
+  </div></section>
+  <section class="how"><h2 class="bar">ZO WERKT HET</h2>
+    <ol class="how-steps">
+      <li><span class="how-n">1</span><div><h3>Koppel je printer.</h3><p>Zet hem aan en kies je wifi.</p></div></li>
+      <li class="how-link" aria-hidden="true"></li>
+      <li class="how-even"><span class="how-n">2</span><div><h3>Voeg een vriend toe.</h3><p>Zoek op gebruikersnaam.</p></div></li>
+      <li class="how-link rev" aria-hidden="true"></li>
+      <li><span class="how-n">3</span><div><h3>Stuur iets.</h3><p>Bij je vriend wordt de led groen. Eén druk op de knop en het komt eruit.</p></div></li>
+    </ol></section>`;
 }
 
 function authPage() {
   const params = new URLSearchParams(location.search), invite = params.get('invite') || '';
-  if (invite && !state.authTouched) state.authMode = 'register';
+  if (!state.authTouched && (invite || params.has('nieuw'))) state.authMode = 'register';
+  if (!state.authTouched && params.has('inloggen')) state.authMode = 'login';
   const register = state.authMode === 'register', claiming = location.pathname === '/claim';
-  return `<div class="page"><div class="auth-grid"><div class="auth-intro"><span class="eyebrow">${claiming ? 'BIJNA GEKOPPELD' : 'JE EIGEN ADRES OP HET INTERNET'}</span><h1>HELLO,<br>HUMAN.</h1><p>${claiming ? 'Log in of maak een account. Daarna koppelen we je printer meteen.' : 'Maak een account, koppel je printer en stuur iets dat niet weg te swipen is.'}</p></div>
+  return `<div class="page"><div class="auth-grid"><div class="auth-intro"><h1 class="inked">${claiming ? 'BIJNA<br>GEKOPPELD.' : register ? 'ACCOUNT<br>MAKEN.' : 'INLOGGEN.'}</h1>${claiming ? '<p>Log in of maak een account. Daarna is de printer van jou.</p>' : ''}</div>
   <div class="panel"><div class="auth-tabs" role="tablist"><button data-action="auth-tab" data-mode="login" class="${!register ? 'active' : ''}">Inloggen</button><button data-action="auth-tab" data-mode="register" class="${register ? 'active' : ''}">Nieuw hier</button></div>
   <form data-form="auth">
     ${register ? '<label class="field"><span>Jouw naam</span><input name="display_name" required maxlength="48" autocomplete="name" placeholder="Hoe mogen vrienden je noemen?"></label>' : ''}
@@ -103,17 +127,17 @@ function friendsContent() {
   const friends = state.friends.filter(f => f.relationship === 'accepted');
   const other = state.friends.filter(f => !['accepted','declined'].includes(f.relationship) && !incoming.includes(f));
   return `${incoming.length ? `<h2 class="section-title">VRIENDSCHAPSVERZOEK</h2><div class="friends-grid">${incoming.map(contactCard).join('')}</div>` : ''}
-    <h2 class="section-title">VRIENDEN / ${friends.length}</h2><div class="friends-grid">${friends.length ? friends.map(contactCard).join('') : '<div class="empty">Nog niemand. Zoek hieronder je vriend op en stuur een verzoek.</div>'}</div>
+    ${friends.length ? `<h2 class="section-title">VRIENDEN / ${friends.length}</h2><div class="friends-grid">${friends.map(contactCard).join('')}</div>` : ''}
     ${other.length ? `<h2 class="section-title">VERSTUURD & GEBLOKKEERD</h2><div class="friends-grid">${other.map(contactCard).join('')}</div>` : ''}`;
 }
 function searchResults() {
   const strangers = state.users.filter(u => !u.relationship || u.relationship === 'declined');
   if (strangers.length) return strangers.map(contactCard).join('');
-  return `<p class="empty small-copy">${!state.users.length ? 'Niemand gevonden.' : state.search ? 'Wie je zoekt, staat hierboven al.' : 'Iedereen die je kunt vinden, staat hierboven al. Zoek op naam of @gebruikersnaam.'}</p>`;
+  return `<p class="empty small-copy">${!state.users.length ? 'Niemand gevonden.' : 'Iedereen die je kunt vinden, staat hierboven al.'}</p>`;
 }
 function friendsPage() {
-  return `<div class="page">${pageTop('JE ADRESBOEK', 'VRIENDEN.', 'Geen volgers of likes. Gewoon mensen naar wie je iets wilt sturen.')}<div id="friends-content">${friendsContent()}</div>
-  <h2 class="section-title">IEMAND ZOEKEN</h2><form data-form="search" class="friend-search"><label class="visually-hidden" for="user-search">Zoek</label><input id="user-search" class="search-input" value="${esc(state.search)}" type="search" maxlength="48" placeholder="Naam of @gebruikersnaam" autocapitalize="none"><button class="button" type="submit">Zoek</button></form><div id="search-results" class="friends-grid">${searchResults()}</div></div>`;
+  return `<div class="page">${pageTop('VRIENDEN.')}<div id="friends-content">${friendsContent()}</div>
+  <h2 class="section-title">VRIEND ZOEKEN</h2><form data-form="search" class="friend-search"><label class="visually-hidden" for="user-search">Zoek</label><input id="user-search" class="search-input" value="${esc(state.search)}" type="search" maxlength="48" placeholder="Naam of @gebruikersnaam" autocapitalize="none"><button class="button" type="submit">Zoek</button></form><div id="search-results" class="friends-grid">${searchResults()}</div></div>`;
 }
 
 const ACTIVE = ['authorized','dispatched','accepted','printing'];
@@ -121,7 +145,7 @@ function progress(m) {
   if (m.state === 'discarded') return '';
   const printing = ACTIVE.includes(m.state), printed = m.state === 'printed', waiting = m.state === 'pending';
   const step = (label, cls) => `<li class="${cls}"><span class="step-dot"></span><span>${label}</span></li>`;
-  return `<ol class="steps" aria-label="Voortgang">${step('Verstuurd', 'done')}${step(waiting ? 'Wacht op knop' : 'Bij printer', waiting ? 'now' : 'done')}${step(printing ? 'Printen…' : 'Geprint', printing ? 'now' : printed ? 'done' : '')}</ol>`;
+  return `<ol class="track" aria-label="Voortgang">${step('Verstuurd', 'done')}${step(waiting ? 'Wacht op knop' : 'Bij printer', waiting ? 'now' : 'done')}${step(printing ? 'Printen…' : 'Geprint', printing ? 'now' : printed ? 'done' : '')}</ol>`;
 }
 function sentList() {
   if (!state.dispatch.length) return '<div class="empty"><p>Je hebt nog niets verstuurd.</p><a class="button red" href="/send" data-route>Maak iets</a></div>';
@@ -138,7 +162,7 @@ function sentList() {
   }).join('')}</ul>`;
 }
 function sentPage() {
-  return `<div class="page narrow">${pageTop('JOUW POST', 'VERZONDEN.', 'Volg je post tot hij uit de printer rolt. Wat nog wacht, kun je intrekken. De plaatjes staan alleen op dit apparaat.')}<div id="sent-list">${sentList()}</div></div>`;
+  return `<div class="page narrow">${pageTop('VERZONDEN.')}<div id="sent-list">${sentList()}</div></div>`;
 }
 
 const paperLabel = p => ({ok:'Ja', near_end:'Bijna op', out:'Op', unknown:'Onbekend'})[p] || 'Onbekend';
@@ -150,17 +174,18 @@ function queueItem(m) {
 function deviceCard(d) {
   const pending = d.queue.filter(m => m.state === 'pending').length, glow = d.designated && d.online && ledIdle(d) ? glowingWave() : null;
   const led = glow ? {effect:'breathe', color:'#FF2E88', label:'Roze: er wordt naar je gezwaaid'} : ledInfo(d.desired_led), off = d.online ? '' : 'disabled';
-  return `<article class="device-card">${glow ? `<div class="glow-note"><span class="led-dot breathe" style="--led:#FF2E88"></span><span><strong>${esc(firstName(glow))} zwaait.</strong> Je printer gloeit roze. Druk kort op de knop om terug te zwaaien.</span></div>` : ''}
+  return `<article class="device-card">${glow ? `<div class="glow-note"><span class="led-dot breathe" style="--led:#FF2E88"></span><span><strong>${esc(firstName(glow))} zwaait.</strong> Druk kort op de knop om terug te zwaaien.</span></div>` : ''}
     <div class="device-head"><span class="led-dot big ${esc(led.effect)}" style="--led:${esc(led.color)}" title="${esc(led.label)}"></span>
       <div><h2>${esc(d.name)}</h2><span class="chip ${d.online ? 'ok' : 'bad'}">${d.online ? 'Online' : 'Offline'} · ${esc(ago(d.state_at))}</span>${d.printer === 'busy' ? ' <span class="chip warn">Bezig</span>' : ''}</div></div>
     <div class="device-stats"><div><small>POST WACHT</small><strong>${d.queue.length}</strong></div><div><small>PAPIER</small><strong>${paperLabel(d.paper)}</strong></div><div><small>WIFI</small><strong>${d.rssi == null ? '—' : d.rssi > -67 ? 'Goed' : d.rssi > -80 ? 'Matig' : 'Zwak'}</strong></div></div>
     <label class="switch-row"><span><strong>Automatisch printen</strong><br><span class="small-copy">${d.auto_print ? 'Nieuwe post komt meteen uit de printer.' : 'De led wordt groen en jij drukt op de knop.'}</span></span><input type="checkbox" class="switch" data-action="device-auto" data-id="${d.id}" ${d.auto_print ? 'checked' : ''}></label>
-    ${d.queue.length ? `<h3 class="section-title">WACHTENDE POST</h3><ul class="queue">${d.queue.map(queueItem).join('')}</ul>${pending > 1 ? `<button class="button small red" data-action="device" data-kind="print_all" data-id="${d.id}" ${off}>Print alles (${pending})</button>` : ''}` : '<p class="small-copy muted">Geen post in de wachtrij.</p>'}
-    <div class="actions"><button class="button small secondary" data-action="device" data-kind="identify" data-id="${d.id}" ${off}>Laat knipperen</button><button class="button small secondary" data-action="device" data-kind="get_state" data-id="${d.id}" ${off}>Ververs status</button></div>
+    ${d.queue.length ? `<h3 class="section-title">POST VOOR JOU</h3><ul class="queue">${d.queue.map(queueItem).join('')}</ul>${pending > 1 ? `<button class="button small red" data-action="device" data-kind="print_all" data-id="${d.id}" ${off}>Print alles (${pending})</button>` : ''}` : ''}
     <details data-key="logs-${d.id}"><summary>Logboek</summary>${logList(d.logs, `dl-${d.id}`)}${state.session.admin ? `<a href="/admin/${d.id}" data-route class="link-button">Volledig logboek →</a>` : ''}</details>
-    <details data-key="more-${d.id}"><summary>Instellingen & herstel</summary>
+    <details data-key="more-${d.id}"><summary>Instellingen</summary>
       <form data-form="rename" data-id="${d.id}" class="inline-form"><label class="field"><span>Naam</span><input name="name" value="${esc(d.name)}" maxlength="32" required></label><button class="button small" type="submit">Opslaan</button></form>
       <div class="actions">
+        <button class="link-button" data-action="device" data-kind="identify" data-id="${d.id}" ${off}>Laat knipperen</button>
+        <button class="link-button" data-action="device" data-kind="get_state" data-id="${d.id}" ${off}>Status ophalen</button>
         <button class="link-button" data-action="device" data-kind="ping" data-id="${d.id}" ${off}>Verbinding testen</button>
         <button class="link-button" data-action="device" data-kind="reboot" data-id="${d.id}" ${off}>Herstarten</button>
         <button class="link-button" data-action="device" data-kind="open_portal" data-id="${d.id}" ${off}>Wifi wijzigen (hotspot)</button>
@@ -172,22 +197,22 @@ function deviceCard(d) {
   </article>`;
 }
 const devicesHtml = () => state.devices.map(deviceCard).join('');
+const setupSteps = () => `<ol class="setup-steps">
+      <li>Zet de printer aan. De led wordt blauw en hij opent het wifi-netwerk <strong>Slip-XXXX</strong>.</li>
+      <li>Verbind je telefoon met dat netwerk. Wachtwoord nodig? Druk één keer op de knop, dan print hij het.</li>
+      <li>Kies je eigen wifi en vul als cloudadres in: <code>${esc(location.origin)}</code> <button class="link-button" data-action="copy" data-text="${esc(location.origin)}">Kopieer</button></li>
+      <li>De led ademt wit en er komt een koppelbon uit. Je printer verschijnt dan hier.</li>
+    </ol><p class="form-help">Later een ander wifi? Houd de knop 5 seconden vast.</p>`;
 function unclaimedHtml() {
-  if (!state.unclaimed.length) return `<div class="searching"><span class="pulse"></span><p class="small-copy">Nog geen printer gevonden die wacht op koppeling. Staat hij aan met een <strong>wit ademende led</strong>? Dan verschijnt hij hier binnen een minuut.</p></div>`;
+  if (!state.unclaimed.length) return `${state.devices.length ? '' : setupSteps()}<div class="searching"><span class="pulse"></span><p class="small-copy">Zoeken naar je printer…</p></div>`;
   return `<ul class="found-list">${state.unclaimed.map(d => `<li><div><strong>${esc(d.name)}</strong><div class="small-copy muted mono">${esc(d.id)} · ${esc(ago(d.state_at))}</div></div><button class="button small blue" data-action="adopt" data-id="${d.id}">Dit is mijn printer</button></li>`).join('')}</ul>
     <p class="form-help">Meerdere printers? Druk op de knop van de jouwe: hij print een bon met zijn code.</p>`;
 }
 function addPrinterHtml(code) {
   const has = state.devices.length > 0;
-  return `<span class="eyebrow">${has ? 'NOG EEN PRINTER' : 'STAP 2 VAN 2'}</span><h2>${has ? 'PRINTER TOEVOEGEN.' : 'KOPPEL JE PRINTER.'}</h2>
-    <div id="printer-unclaimed">${unclaimedHtml()}</div>
+  return `<div id="printer-unclaimed">${unclaimedHtml()}</div>
     <form data-form="claim" class="claim-form"><label class="field"><span>Of typ de code van de bon</span><input name="code" class="code-input" value="${esc(code)}" maxlength="40" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="ABCD EFGH" required></label><button class="button blue" type="submit">Koppelen</button></form>
-    <details data-key="setup" ${has ? '' : 'open'}><summary>${has ? 'Wifi instellen' : 'Stap 1: printer online zetten'}</summary><ol class="setup-steps">
-      <li>Zet de printer aan. Nieuw of ander wifi? Dan opent hij een hotspot <strong>Slip-XXXX</strong> (led blauw). Later opnieuw: houd de knop 5 seconden vast.</li>
-      <li>Verbind je telefoon met die hotspot. Druk één keer op de knop voor een bonnetje met het wachtwoord.</li>
-      <li>Kies in het scherm dat opent je wifi. Vul bij het cloudadres in: <code>${esc(location.origin)}</code> <button class="link-button" data-action="copy" data-text="${esc(location.origin)}">Kopieer</button></li>
-      <li>Na het verbinden ademt de led wit en print hij een koppelbon. Je printer verschijnt dan hierboven.</li>
-    </ol></details>`;
+    ${has ? `<details data-key="setup"><summary>Wifi instellen</summary>${setupSteps()}</details>` : ''}`;
 }
 // Mail beats waves: the printer only glows pink while it has no post waiting or printing.
 const ledIdle = d => String(d.desired_led || 'off').split('|')[0] === 'off';
@@ -211,7 +236,7 @@ function lastFriend() {
 function buttonGuide() {
   const friend = lastFriend(), name = friend ? esc(firstName(friend)) : 'je vriend';
   const led = (color, effect, label) => `<li><span class="led-dot ${effect}" style="--led:${color}"></span>${label}</li>`;
-  return `<section class="panel guide"><span class="eyebrow">DE KNOP EN DE LED</span><h2>SPIEKBRIEFJE.</h2>
+  return `<section class="panel button-guide"><h2>KNOP &amp; LED.</h2>
     <div class="guide-grid"><dl class="press-list">
       <dt><span class="press">1×</span></dt><dd>Print de oudste post. Gloeit hij roze? Dan zwaai je terug.</dd>
       <dt><span class="press">2×</span></dt><dd>Print alle post die wacht.</dd>
@@ -223,30 +248,38 @@ function buttonGuide() {
 }
 function printerPage() {
   const code = new URLSearchParams(location.search).get('code') || '', has = state.devices.length > 0;
-  return `<div class="page narrow">${pageTop('JOUW DRUKPERS', has ? 'PRINTER.' : 'PRINTER KOPPELEN.', has ? '' : 'Zet je printer aan en koppel hem aan je account. Dat duurt een minuut.')}
+  if (!has) return `<div class="page narrow">${pageTop('PRINTER KOPPELEN.')}<section class="panel add-printer first" id="printer-add">${addPrinterHtml(code)}</section></div>`;
+  return `<div class="page narrow">${pageTop('PRINTER.')}
+    <div id="printer-next">${nextStepHtml()}</div>
     <div id="printer-devices">${devicesHtml()}</div>
-    ${has ? buttonGuide() : ''}
-    <section class="panel add-printer ${has ? '' : 'first'}" id="printer-add">${addPrinterHtml(code)}</section></div>`;
+    ${buttonGuide()}
+    <details class="add-more" data-key="add-printer" ${code ? 'open' : ''}><summary>Nog een printer koppelen</summary><section class="panel add-printer" id="printer-add">${addPrinterHtml(code)}</section></details></div>`;
+}
+// A new account's next step after the printer: a friend to send to.
+function nextStepHtml() {
+  if (state.friends.some(f => f.relationship === 'accepted')) return '';
+  return `<a class="next-step" href="/friends" data-route><span>Volgende stap</span><strong>VOEG EEN VRIEND TOE →</strong></a>`;
 }
 
 function accountPage() {
   const u = state.session.user;
-  return `<div class="page narrow">${pageTop('JOUW ADRESKAART', `HOI ${esc(u.display_name.split(' ')[0])}.`, '')}
+  return `<div class="page narrow">${pageTop(`HOI ${esc(u.display_name.split(' ')[0])}.`)}
   <section class="panel"><form data-form="profile"><div class="contact-header">${avatar(u, true)}<strong class="mono">@${esc(u.username)}</strong></div>
     <label class="field"><span>Naam</span><input name="display_name" value="${esc(u.display_name)}" required maxlength="48" autocomplete="name"></label>
     <label class="field"><span>Over jou</span><textarea name="bio" maxlength="280">${esc(u.bio)}</textarea></label>
     <label class="field"><span>Profielfoto</span><input id="avatar-upload" type="file" accept="image/*"><div class="form-help" id="avatar-info">Maximaal 25 MB.</div></label>
     <label class="check"><input type="checkbox" name="discoverable" ${u.discoverable ? 'checked' : ''}> Anderen mogen mij vinden</label>
     <button class="button blue" type="submit">Opslaan</button></form></section>
-  <section class="panel mint"><span class="eyebrow">OP JE TELEFOON</span><h2>ALS APP.</h2><p class="small-copy" id="install-copy">${installCopy()}</p>${deferredInstall ? '<button class="button small" data-action="install">Installeer PostFax</button>' : ''}</section>
-  <section class="panel"><span class="eyebrow">WACHTWOORD</span><form data-form="password"><label class="field"><span>Huidig wachtwoord</span><input name="current" type="password" required autocomplete="current-password"></label><label class="field"><span>Nieuw wachtwoord</span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label><button class="button" type="submit">Wijzigen</button></form></section>
+  ${installed() ? '' : `<section class="panel mint"><h2>ALS APP.</h2><p class="small-copy" id="install-copy">${installCopy()}</p>${deferredInstall ? '<button class="button small" data-action="install">Installeer PostFax</button>' : ''}</section>`}
+  <section class="panel"><h2>WACHTWOORD.</h2><form data-form="password"><label class="field"><span>Huidig wachtwoord</span><input name="current" type="password" required autocomplete="current-password"></label><label class="field"><span>Nieuw wachtwoord</span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label><button class="button" type="submit">Wijzigen</button></form></section>
   <button class="button secondary" data-action="logout">Uitloggen</button></div>`;
 }
 let deferredInstall = null;
-const installCopy = () => /iphone|ipad/i.test(navigator.userAgent) ? 'Tik in Safari op Deel en kies "Zet op beginscherm". Dan opent PostFax als een app.' : deferredInstall ? 'Zet PostFax op je beginscherm voor snelle toegang.' : 'Open het browsermenu en kies "Toevoegen aan startscherm" of "App installeren".';
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const installCopy = () => /iphone|ipad/i.test(navigator.userAgent) ? 'Tik in Safari op Deel en kies "Zet op beginscherm".' : deferredInstall ? 'Zet PostFax op je beginscherm.' : 'Kies in het browsermenu "App installeren" of "Toevoegen aan startscherm".';
 
 function simulatorPage() {
-  return `<div class="page">${pageTop('LOKAAL TESTEN', 'PROEFPRINTERS.', 'Alleen lokaal beschikbaar. Echte protocolberichten, gesimuleerde hardware.')}<form data-form="sim-create" class="friend-search"><input class="search-input" name="name" maxlength="32" placeholder="Naam, bijv. Keukentafel"><button type="submit" class="button red">+ Proefprinter</button></form><div id="sim-content" class="sim-grid">${simCards()}</div></div>`;
+  return `<div class="page">${pageTop('PROEFPRINTERS.')}<form data-form="sim-create" class="friend-search"><input class="search-input" name="name" maxlength="32" placeholder="Naam, bijv. Keukentafel"><button type="submit" class="button red">+ Proefprinter</button></form><div id="sim-content" class="sim-grid">${simCards()}</div></div>`;
 }
 function simCards() {
   if (!state.sims.length) return '<div class="empty">Maak een proefprinter en koppel hem via de printerpagina.</div>';
@@ -260,17 +293,32 @@ function simCards() {
 async function loadSnapshot() {
   const before = new Map(state.dispatch.map(m => [m.id, m.state]));
   Object.assign(state, await api('/api/snapshot'));
-  for (const m of state.dispatch) {
-    const was = before.get(m.id);
-    if (was && was !== 'printed' && m.state === 'printed') {
-      state.celebrate.add(m.id);
-      toast(`Geprint! ${firstName(m)} heeft je post in handen.`, 'party');
-      buzz([40, 60, 40]);
-    }
-  }
+  const printed = state.dispatch.filter(m => before.has(m.id) && before.get(m.id) !== 'printed' && m.state === 'printed');
+  for (const m of printed) state.celebrate.add(m.id);
+  if (printed.length) celebrate(printed);
   checkWaves();
 }
 async function loadThumbs() { state.thumbs = await keepsakes.all(); }
+
+// ---------- printed: your post just came out of a friend's printer ----------
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+async function celebrate(list) {
+  const m = list[0], dialog = $('#printed-dialog');
+  // Never cover a text edit or another dialog: a toast is enough then.
+  const busy = document.body.classList.contains('composer-editing') || $$('dialog').some(d => d.open);
+  if (busy) { toast(`Geprint bij ${firstName(m)}.`, 'party'); buzz([40, 60, 40]); return; }
+  if (!state.thumbs.has(m.id)) { try { await loadThumbs(); } catch { /* no keepsake on this device */ } }
+  if (dialog.open) return;
+  const self = m.recipient === state.session.user.username, thumb = state.thumbs.get(m.id);
+  dialog.innerHTML = `<div class="printed-stage">
+    <div class="pm-drop" aria-hidden="true"><div class="pm-slot"></div><div class="pm-window"><div class="pm-paper">${thumb ? `<img src="${esc(thumb)}" alt="">` : '<div class="pm-blank"><b>POSTFAX</b><i></i><i></i><i></i><i></i></div>'}</div></div><span class="pm-stamp">GEPRINT</span></div>
+    <h2 id="printed-title" class="inked">${self ? 'GEPRINT.' : `GEPRINT<br>BIJ ${esc(firstName(m).toUpperCase())}.`}</h2>
+    ${list.length > 1 ? `<p>En nog ${list.length - 1} ${list.length === 2 ? 'ander' : 'andere'}.</p>` : ''}
+    <button class="button big" data-action="printed-close" autofocus>Sluiten</button></div>`;
+  dialog.showModal();
+  buzz(reducedMotion() ? [40, 60, 40] : 30);
+  if (!reducedMotion()) setTimeout(() => { if (dialog.open) buzz([60, 40, 90]); }, 1500);
+}
 
 // ---------- waves ----------
 function checkWaves() {
@@ -285,9 +333,9 @@ function showWave(w) {
   const mine = state.devices.find(d => d.designated), dialog = $('#wave-dialog');
   dialog.innerHTML = `<div class="wave-stage">
     <div class="wave-face"><div class="wave-rings" aria-hidden="true"><span></span><span></span><span></span></div>${avatar(friend, true)}<span class="wave-hand" aria-hidden="true">👋</span></div>
-    <span class="eyebrow">ZWAAI · ${esc(ago(w.created_at))}</span>
+    <span class="wave-time">${esc(ago(w.created_at))}</span>
     <h2 id="wave-title">${name} zwaait<br>naar je.</h2>
-    <p>${w.via === 'app' ? 'Vanuit de app.' : 'Met de knop op de printer.'}${!w.delivered ? '' : mine?.online && !ledIdle(mine) ? ' Je printer laat eerst je post zien. Print je die binnen drie minuten, dan gloeit hij daarna nog even roze.' : ' Je printer gloeit nu roze. Kort op de knop drukken zwaait ook terug.'}</p>
+    ${w.delivered && mine?.online && Date.now() - Number(w.created_at) < 180000 ? `<p>${ledIdle(mine) ? 'Je printer gloeit roze.' : 'Je printer gloeit roze zodra je post eruit is.'}</p>` : ''}
     <div class="actions"><button class="button wave-back" data-action="wave-back" data-id="${esc(w.friend_id)}" data-name="${name}"><span aria-hidden="true">👋</span> Zwaai terug</button><button class="link-button" data-action="wave-close">Later</button></div></div>`;
   dialog.showModal();
   buzz([60, 80, 60, 80, 140]);
@@ -296,7 +344,7 @@ async function waveTo(button, id, name, quiet = false) {
   const result = await api(`/api/friends/${id}/wave`, {});
   burst(button);
   buzz(30);
-  if (!quiet) toast(result.later ? `Gezwaaid! De printer van ${name} laat eerst de post zien. Wordt die binnen drie minuten geprint, dan gloeit hij daarna nog even roze.` : result.delivered ? `Gezwaaid! De printer van ${name} gloeit nu roze.` : `Gezwaaid! ${name} ziet het in de app${result.printer ? ' (de printer is offline)' : ''}.`, 'party');
+  if (!quiet) toast(result.later ? `Gezwaaid! De printer van ${name} gloeit roze zodra de post eruit is.` : result.delivered ? `Gezwaaid! De printer van ${name} gloeit roze.` : `Gezwaaid! ${name} ziet het in de app.`, 'party');
   state.waves = await api('/api/waves');
   shell();
   patch('#friends-content', friendsContent());
@@ -404,6 +452,7 @@ async function tick() {
     if (r === '/simulator' && state.session.simulator) { state.sims = await api('/api/dev/sim'); patch('#sim-content', simCards()); }
     shell();
     patch('#printer-devices', devicesHtml());
+    patch('#printer-next', nextStepHtml());
     patch('#printer-unclaimed', unclaimedHtml());
     patch('#sent-list', sentList());
     patch('#friends-content', friendsContent());
@@ -475,10 +524,11 @@ const actions = {
     await waveTo(b, b.dataset.id, b.dataset.name, true);
     const stage = $('#wave-dialog .wave-stage');
     stage?.classList.add('answered');
-    if (stage) { $('#wave-title').innerHTML = 'Terug<br>gezwaaid!'; $('p', stage).textContent = `${b.dataset.name} ziet het zo.`; }
+    if (stage) { $('#wave-title').innerHTML = 'Terug<br>gezwaaid!'; $('p', stage)?.remove(); }
     setTimeout(() => { if ($('#wave-dialog').open) $('#wave-dialog').close(); }, 1600);
   },
   'wave-close': async () => $('#wave-dialog').close(),
+  'printed-close': async () => $('#printed-dialog').close(),
   'sim-control': async b => {
     await api(`/api/dev/sim/${b.dataset.id}/control`, {action:b.dataset.kind});
     state.sims = await api('/api/dev/sim'); patch('#sim-content', simCards());
@@ -575,6 +625,7 @@ $('#wave-dialog').addEventListener('close', async () => {
   shell(); patch('#friends-content', friendsContent());
 });
 $('#wave-dialog').addEventListener('click', event => { if (event.target.id === 'wave-dialog') event.target.close(); });
+$('#printed-dialog').addEventListener('click', event => { if (event.target.id === 'printed-dialog') event.target.close(); });
 window.addEventListener('popstate', async () => { try { await loadData(); paint(); } catch (e) { toast(e.message, 'error'); } });
 window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); deferredInstall = event; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -586,5 +637,5 @@ try {
   paint();
   setInterval(tick, 5000);
 } catch (e) {
-  $('#main').innerHTML = `<div class="page"><h1>DE PERS HAPERT.</h1><p>${esc(e.message)}</p><a class="button" href="${esc(location.href)}">Opnieuw</a></div>`;
+  $('#main').innerHTML = `<div class="page"><h1>ER GING IETS MIS.</h1><p>${esc(e.message)}</p><a class="button" href="${esc(location.href)}">Opnieuw</a></div>`;
 }

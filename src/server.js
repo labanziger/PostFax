@@ -37,6 +37,6 @@ export async function startPostFax(overrides={}){
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   const runtime=await startPostFax(process.argv.includes('--dev')?{devPrinters:Number(process.env.DEV_PRINTERS||2)}:{});
-  console.log(`POSTFAX — The internet, on paper.\nWeb: ${runtime.config.publicUrl}\nPrinters: ${runtime.config.publicUrl}/api/device/v1\nModus: ${runtime.config.production?'productie':'lokale ontwikkeling'}${runtime.simulators.size?`, ${runtime.simulators.size} proefprinters`:''}`);
+  console.log(`POSTFAX\nWeb: ${runtime.config.publicUrl}\nPrinters: ${runtime.config.publicUrl}/api/device/v1\nModus: ${runtime.config.production?'productie':'lokale ontwikkeling'}${runtime.simulators.size?`, ${runtime.simulators.size} proefprinters`:''}`);
   for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>runtime.close().then(()=>process.exit(0)));
 }

@@ -76,7 +76,7 @@ function deviceDetail(d) {
   const off = d.online ? '' : 'disabled title="Printer is offline"';
   return `<section class="admin-detail">
     <div class="admin-device-head">
-      <div><span class="eyebrow">PRINTER</span><h2>${esc(d.name)}</h2><span class="mono small-copy">${esc(d.id)}</span></div>
+      <div><h2>${esc(d.name)}</h2><span class="mono small-copy">${esc(d.id)}</span></div>
       <a class="link-button" href="/admin" data-route>← Alle printers</a>
     </div>
     ${statusChips(d)}
@@ -148,7 +148,7 @@ function logsPanel() {
 function firmwareSection(data) {
   const f = admin.firmware;
   return `<section class="panel mint">
-    <span class="eyebrow">FIRMWARE</span><h2>UPDATE PUSHEN.</h2>
+    <h2>FIRMWARE.</h2>
     <form data-form="admin-release">
       <label class="field"><span>firmware.bin uit PlatformIO (.pio/build/&lt;env&gt;/firmware.bin)</span><input type="file" name="binary" accept=".bin,application/octet-stream" required data-action-change="admin-firmware-file"></label>
       <p class="form-help" id="firmware-found">${f ? (f.error ? esc(f.error) : `Gevonden: ${esc(f.version || 'versie onbekend')} voor ${esc(boardLabel(f.board))}, ${Math.round(f.size / 1024)} kB.`) : 'Versie en board worden uit het bestand gelezen.'}</p>
@@ -180,7 +180,7 @@ function jobsSection(data) {
 function peopleSection(data) {
   const owned = id => data.devices.filter(d => d.owner?.id === id).length;
   return `<section class="panel">
-    <span class="eyebrow">MENSEN</span><h2>WIE DOET MEE.</h2>
+    <h2>MENSEN.</h2>
     <ul class="plain-list">${data.users.map(u => `<li><div><strong>${esc(u.display_name)}</strong> <span class="mono small-copy">@${esc(u.username)}</span><br><span class="small-copy muted">sinds ${esc(stamp(u.created_at))} · ${owned(u.id)} printer${owned(u.id) === 1 ? '' : 's'}</span></div></li>`).join('')}</ul>
     <h3 class="section-title">UITNODIGEN</h3>
     <p class="small-copy">${data.invites.open} open uitnodiging${data.invites.open === 1 ? '' : 'en'}. Een code is 30 dagen geldig en werkt één keer.</p>
@@ -197,7 +197,7 @@ export function adminPage() {
     return `<div class="page admin">${d ? `<div class="admin-detail-grid"><div id="admin-detail">${deviceDetail(d)}</div><div id="admin-logs">${logsPanel()}</div></div>` : '<h1>ONBEKENDE PRINTER.</h1><a href="/admin" data-route class="button">Terug</a>'}</div>`;
   }
   return `<div class="page admin">
-    <div class="page-top"><div><span class="eyebrow">ACHTER DE PERS</span><h1>BEHEER.</h1></div><p>Alle printers, hun logboek, updates en uitnodigingen.${data.commit ? ` Versie <span class="mono">${esc(data.commit)}</span>.` : ''}</p></div>
+    <div class="page-top"><h1 class="inked">BEHEER.</h1>${data.commit ? `<p class="mono small-copy">versie ${esc(data.commit)}</p>` : ''}</div>
     ${data.checks?.length ? `<div class="notice warning"><strong>Configuratie:</strong> ${data.checks.map(esc).join(' · ')}</div>` : ''}
     <h2 class="section-title">PRINTERS / ${data.devices.length}</h2>
     <div id="admin-devices" class="admin-devices">${adminDevicesHtml()}</div>

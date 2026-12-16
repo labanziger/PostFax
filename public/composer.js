@@ -425,10 +425,10 @@ function renderSend() {
   if (!ui.send) return;
   const list = ctx.recipients(), r = recipient();
   if (!list.length) {
-    ui.send.innerHTML = '<p class="small-copy send-empty">Nog niemand om post naar te sturen. <a href="/friends" data-route>Voeg een vriend toe</a> of <a href="/printer" data-route>koppel je printer</a> om naar jezelf te sturen.</p>';
+    ui.send.innerHTML = '<p class="small-copy send-empty">Nog niemand om naar te sturen. <a href="/friends" data-route>Voeg een vriend toe</a> of <a href="/printer" data-route>koppel je printer</a>.</p>';
     return;
   }
-  ui.send.innerHTML = `<div class="recipients" role="radiogroup" aria-label="Aan wie?"><span class="to-label">Aan</span>${list.map(f => `<button role="radio" aria-checked="${r?.id === f.id}" class="recipient ${r?.id === f.id ? 'on' : ''}" data-cmp="to" data-id="${esc(f.id)}" ${f.ready ? '' : 'disabled title="Heeft nog geen printer"'}><span class="avatar tiny">${f.avatar ? `<img src="${esc(f.avatar)}" alt="">` : esc((f.self ? '♥' : f.name[0] || '?').toUpperCase())}</span><span>${esc(f.self ? 'Mezelf' : f.name.split(' ')[0])}</span>${f.online ? '<span class="online-dot" title="Printer online"></span>' : ''}</button>`).join('')}</div>${r && !r.self ? `<button class="wave-button" data-action="wave" data-id="${esc(r.id)}" data-name="${esc(r.name.split(' ')[0])}" aria-label="Zwaai naar ${esc(r.name.split(' ')[0])}" title="Zwaai: de printer van ${esc(r.name.split(' ')[0])} gloeit roze"><span aria-hidden="true">👋</span></button>` : ''}<button class="send-button" data-cmp="send" ${canSend() ? '' : 'disabled'}>${icons.send}<span>Stuur</span></button>`;
+  ui.send.innerHTML = `<div class="recipients ${list.length > 1 ? 'many' : ''}" role="radiogroup" aria-label="Aan wie?"><span class="to-label">Aan</span>${list.map(f => `<button role="radio" aria-checked="${r?.id === f.id}" aria-label="${esc(f.self ? 'Mezelf' : f.name)}" class="recipient ${r?.id === f.id ? 'on' : ''}" data-cmp="to" data-id="${esc(f.id)}" ${f.ready ? '' : 'disabled title="Heeft nog geen printer"'}><span class="avatar tiny">${f.avatar ? `<img src="${esc(f.avatar)}" alt="">` : esc((f.self ? '♥' : f.name[0] || '?').toUpperCase())}</span><span>${esc(f.self ? 'Mezelf' : f.name.split(' ')[0])}</span>${f.online ? '<span class="online-dot" title="Printer online"></span>' : ''}</button>`).join('')}</div>${r && !r.self ? `<button class="wave-button" data-action="wave" data-id="${esc(r.id)}" data-name="${esc(r.name.split(' ')[0])}" aria-label="Zwaai naar ${esc(r.name.split(' ')[0])}" title="Zwaai: de printer van ${esc(r.name.split(' ')[0])} gloeit roze"><span aria-hidden="true">👋</span></button>` : ''}<button class="send-button" data-cmp="send" ${canSend() ? '' : 'disabled'}>${icons.send}<span>Stuur</span></button>`;
 }
 export function refreshRecipients() { if (ui.root?.isConnected) { renderSend(); updateMeta(); } }
 
@@ -745,7 +745,14 @@ function reorder(step) {
   [doc.layers[i], doc.layers[j]] = [doc.layers[j], doc.layers[i]];
   changed();
 }
+// One send at a time: the send animation takes about a second.
+let sending = false;
 async function send() {
+  if (sending) return;
+  sending = true;
+  try { await sendNow(); } finally { sending = false; }
+}
+async function sendNow() {
   if (editing) commitEdit();
   if (drawMode) exitDraw();
   const r = recipient();
@@ -764,22 +771,42 @@ async function send() {
   finally { ui.root.classList.remove('is-sending'); }
   localStorage.setItem('postfax.lastRecipient', r.id);
   if (result?.id) keep(result.id, thumbnail(canvas));
-  ui.sheet.classList.add('fly');
-  await new Promise(resolve => setTimeout(resolve, 520));
+  await sendOff();
   doc = {...freshDoc(), recipient:r.id};
   history = []; future = []; sel = null;
   saveDraft(true);
-  ui.sheet.classList.remove('fly');
+  ui.sheet.classList.remove('feed', 'thud');
+  ui.root.classList.remove('sending-off');
+  ui.sheet.querySelector('.send-postmark')?.remove();
   renderTop(); renderContext(); requestRender();
   showSent(r, result);
   ctx.sent?.();
 }
+// A postmark lands on the sheet, then it feeds away in jerks, like paper leaving a thermal printer.
+async function sendOff() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  ui.root.classList.add('sending-off');
+  const box = ui.sheet.getBoundingClientRect();
+  const mark = document.createElement('div');
+  mark.className = 'send-postmark';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.style.top = `${clamp(innerHeight * .4 - box.top, 40, box.height - 150)}px`;
+  mark.innerHTML = `<span>POSTFAX</span><strong>${esc(new Date().toLocaleDateString('nl-NL', {day:'numeric', month:'short'}).replace('.', '').toUpperCase())}</strong><span>VERSTUURD</span>`;
+  ui.sheet.append(mark);
+  await wait(200);
+  ui.sheet.classList.add('thud');
+  try { navigator.vibrate?.(35); } catch { /* not supported */ }
+  await wait(380);
+  ui.sheet.classList.add('feed');
+  await wait(720);
+}
 function showSent(r, result) {
   const printing = result.state === 'authorized';
   const copy = r.self
-    ? (printing ? 'Het komt nu uit je printer.' : 'Druk op de knop van je printer om het te printen.')
-    : printing ? `Het rolt nu uit de printer van ${esc(r.name)}.` : `De led van ${esc(r.name)} wordt groen. Eén druk op de knop en het rolt eruit.`;
-  ui.done.innerHTML = `<div class="sent-card"><span class="receipt-mark">POST ONDERWEG</span><h2>VERSTUURD!</h2><p>${copy}</p><div class="actions"><button class="button red" data-cmp="sent-close">Nog iets maken</button><a href="/sent" data-route class="button secondary">Verzonden</a></div></div>`;
+    ? (printing ? 'Het komt nu uit je printer.' : 'Druk op de knop van je printer.')
+    : printing ? `Het komt nu uit de printer van ${esc(r.name)}.` : `Zodra ${esc(r.name)} op de knop drukt, komt het eruit.`;
+  ui.done.innerHTML = `<div class="sent-card"><h2>VERSTUURD.</h2><p>${copy}</p><div class="actions"><button class="button red" data-cmp="sent-close">Nog iets maken</button><a href="/sent" data-route class="button secondary">Verzonden</a></div></div>`;
   ui.done.hidden = false;
 }
 
@@ -841,7 +868,7 @@ export function skeleton() {
           <div class="cmp-guides" id="cmp-guides"></div>
           <div class="cmp-sel" id="cmp-sel" hidden><button class="h h-del" data-handle="delete" aria-label="Verwijder">×</button><span class="h h-rot" data-handle="rotate" title="Draaien"></span><span class="h h-scale" data-handle="scale" title="Groter/kleiner"></span><span class="h h-width" data-handle="width" title="Breedte"></span><span class="h h-height" data-handle="height" title="Hoogte"></span></div>
           <textarea id="cmp-text" class="cmp-text" hidden rows="1" spellcheck="true" aria-label="Tekst"></textarea>
-          <div class="cmp-hint" id="cmp-hint"><strong>Tik op Aa</strong> om te schrijven.<br>Of voeg een foto, sticker of tekening toe.<br><span>Wat je hier ziet, komt precies zo op papier.</span></div>
+          <div class="cmp-hint" id="cmp-hint">Tik op <strong>Aa</strong> om te schrijven.</div>
         </div>
         <div class="paper-tear" id="cmp-tear"><span id="cmp-length"></span></div>
       </div>
