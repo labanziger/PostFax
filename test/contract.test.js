@@ -13,7 +13,7 @@ export const firmware04={
   session:{v:1,device_id:'slip-aabbccddeeff',secret:'0123456789abcdef0123456789abcdef',boot_id:boot},
   exchange:{v:1,boot_id:boot,request_id:'ffeeddccbbaa99887766554433221100',
     state:{v:1,device_id:'slip-aabbccddeeff',uptime_ms:12000,printer:'idle',paper:'ok',fw:'0.4.0',board:'lolin_c3_mini',
-      caps:['led_state','server_url'],led:{effect:'solid',color:'#00CC66',overlay:'3b0c2f9e-1d2a-4c55-9a51-6f0e8d1b2c3d'},
+      caps:['led_state','server_url','print_tuning'],led:{effect:'solid',color:'#00CC66',overlay:'3b0c2f9e-1d2a-4c55-9a51-6f0e8d1b2c3d'},
       server:'https://post-fax.vercel.app',free_heap:120000,rssi:-60,ssid:'home',reset_reason:1,printer_cts:'ready'},
     events:[
       {v:1,type:'button',seq:1,uptime_ms:11000,ts:1765800000000,boot_id:boot,press:'short',queued:false,age_ms:0},

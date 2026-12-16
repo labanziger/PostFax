@@ -1,4 +1,4 @@
-# Firmware review: Slip 0.3.0 → 0.3.1
+# Firmware review: Slip 0.3.0 → 0.3.1 (and 0.4.0)
 
 Reviewed 2026-12-16: every file in `firmware/src` and `firmware/include` (about 2,400 lines), plus the server side each finding touches.
 Line numbers refer to 0.3.0.
@@ -79,12 +79,14 @@ Now both commands wait until the ack has been sent, at most 8 s.
 
 Now a short press still prints the setup slip. A long press (1.5 s) closes the hotspot and goes back to the saved network, if there is one.
 
-### M4. The OTA trial clock runs even when Wi-Fi is down. Deferred.
+### M4. The OTA trial clock runs even when Wi-Fi is down. Fixed in 0.4.0.
 `ota.cpp:89-90`: new firmware must reach the cloud within 120 s of boot, and the clock runs even when Wi-Fi itself is down. A router hiccup right after an update therefore rolls back a good update. The printer then reports `rolled_back`, and you can push the update again.
 
 The proposed fix: count only Wi-Fi-connected time, with a 10-minute cap. It changes the rollback safety net, so test it on a board first.
 
-### M5. The printer task's high priority starves the button and LED during downloads. Deferred.
+**0.4.0:** the 120 s now counts only Wi-Fi-connected time. A ceiling of 10 minutes since boot stays, whether Wi-Fi is up or not, so a build that cannot bring up Wi-Fi at all still rolls back without USB. Test on a board: install 0.4.0 by OTA, switch the router off for three minutes right after the reboot, and check that the update is kept.
+
+### M5. The printer task's high priority starves the button and LED during downloads. Behind a setting in 0.4.0.
 `printer.cpp:284`: the printer task runs at priority 3 and does a TLS handshake for every 256-row bitmap chunk. On the single-core C3 that briefly blocks two things:
 
 - the main loop (priority 1), where the button is read;
@@ -92,15 +94,21 @@ The proposed fix: count only Wi-Fi-connected time, with a 10-minute cap. It chan
 
 Each handshake takes about 0.5–1 s. In practice the effect is small: presses during a print are ignored by the server anyway, and the LED breathing stutters. The proposed fix is priority 1, but it changes how the UART is fed, so verify it on hardware.
 
-### M6. The printer pauses every 256 rows. Deferred.
+**0.4.0:** setting `print_low_priority` (default off) runs the printer task at priority 1. It applies at once, without a reboot. Test: print a long slip with it on, press the button during the print, and watch for streaks.
+
+### M6. The printer pauses every 256 rows. Behind a setting in 0.4.0.
 `printer.cpp:180-198`: each chunk is downloaded only after the previous one has fully gone out over the UART. The printer stands still for one TLS handshake plus the download, about every 3.2 cm of paper. Thermal heads can leave a faint line at such stops.
 
 The fix is double buffering: download chunk n+1 while the UART drains chunk n. That needs a UART TX ring buffer of at least 12 KB, or a second task, plus a second 12 KB buffer. Measure it on hardware first.
 
-### M7. Every request is a fresh TLS handshake. Deferred.
+**0.4.0:** setting `print_prefetch` (default off) uses a second task. `printBitmapPrefetch` is a separate function, so with the setting off the print path is exactly that of 0.3.1. For each chunk it starts a helper task (16 KB stack) that downloads the next chunk into a second buffer. That buffer is allocated only for jobs longer than one chunk. The printer task then sends the current chunk and always waits for the helper before going on. If the allocation or the task fails, it falls back to the normal path. Test: compare a 2,000-row print with the setting off and on, and watch `max_alloc` in the state during the job.
+
+### M7. Every request is a fresh TLS handshake. Still deferred in 0.4.0.
 `https_transport.cpp:109-150` and `printer.cpp:115-173` use `Connection: close` (`useHTTP10`). The cost is about 40 KB of heap at peak and 0.5–1 s of CPU per poll and per chunk. That is the main reason a press takes 1–3 s.
 
 Keep-alive across the chunks of one job, or session resumption, would remove most of it. This is an architecture change for the TLS lock design, so it is deferred.
+
+**Why it stays deferred in 0.4.0:** one TLS connection held open across a job means holding the TLS lock for the whole job. Polls would then wait, and so would the events they carry: a press during a long print would reach the server only after the print. Session resumption avoids that, but needs mbedTLS session-cache work that can only be judged on a board. Revisit after M6 has been measured: prefetch already hides most of the handshake time while printing.
 
 ## Low
 

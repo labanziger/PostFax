@@ -110,9 +110,11 @@ void printQr(const String& data) {
 // stream open while the (slow) printer worked, and a stall halfway through cut
 // slips off after the first lines. A failed chunk is retried before giving up.
 static uint8_t chunk[PRINT_CHUNK_ROWS * PRINT_ROW_BYTES];
+TaskHandle_t printerTaskHandle = nullptr;
 
-// Fetches bytes [start, start+length) of a bitmap of `total` bytes into `chunk`.
-const char* fetchChunk(const String& url, size_t start, size_t length, size_t total) {
+// Fetches bytes [start, start+length) of a bitmap of `total` bytes into `into`
+// (`chunk`, or the second buffer of the M6 prefetch).
+const char* fetchChunk(uint8_t* into, const String& url, size_t start, size_t length, size_t total) {
   const char* err = "download_failed";
   for (int attempt = 1; attempt <= 3; ++attempt) {
     if (attempt > 1) {
@@ -149,7 +151,7 @@ const char* fetchChunk(const String& url, size_t start, size_t length, size_t to
       WiFiClient* skip = http.getStreamPtr();
       skip->setTimeout(15000);
       for (size_t left = start; left && good;) {
-        size_t n = skip->readBytes(chunk, min(left, sizeof chunk));
+        size_t n = skip->readBytes(into, min(left, sizeof chunk));
         good = n > 0;
         left -= n;
       }
@@ -164,7 +166,7 @@ const char* fetchChunk(const String& url, size_t start, size_t length, size_t to
     }
     WiFiClient* stream = http.getStreamPtr();
     stream->setTimeout(15000);
-    size_t got = stream->readBytes(chunk, length);
+    size_t got = stream->readBytes(into, length);
     http.end();
     if (got == length) return nullptr;
     err = "download_incomplete";
@@ -179,7 +181,7 @@ const char* printBitmap(const String& url, uint32_t height, uint32_t& printed) {
   uint32_t done = 0;
   while (done < height) {
     uint32_t rows = min<uint32_t>(PRINT_CHUNK_ROWS, height - done);
-    if (const char* err = fetchChunk(url, (size_t)done * PRINT_ROW_BYTES, (size_t)rows * PRINT_ROW_BYTES, total)) {
+    if (const char* err = fetchChunk(chunk, url, (size_t)done * PRINT_ROW_BYTES, (size_t)rows * PRINT_ROW_BYTES, total)) {
       logf('e', "Bitmap rij %u van %u: %s.", (unsigned)done, (unsigned)height, err);
       return err;
     }
@@ -195,6 +197,71 @@ const char* printBitmap(const String& url, uint32_t height, uint32_t& printed) {
       printed = done + band + n;
     }
     done += rows;
+  }
+  return nullptr;
+}
+
+// M6 (setting print_prefetch, off by default): the same print, but chunk n+1 downloads
+// in a helper task while chunk n goes out over the UART, so the head does not stop for a
+// TLS handshake every 256 rows. uart.write blocks on the FIFO and yields, which leaves the
+// CPU to the download. Costs a second 12 KB buffer and a 16 KB task stack during a job.
+// Untested on hardware: see REVIEW.md before switching it on.
+struct Prefetch {
+  const String* url;
+  size_t start, length, total;
+  uint8_t* into;
+  const char* err;
+  TaskHandle_t waiter;
+};
+void prefetchTask(void* arg) {
+  Prefetch* f = (Prefetch*)arg;
+  f->err = fetchChunk(f->into, *f->url, f->start, f->length, f->total);
+  xTaskNotifyGive(f->waiter);
+  vTaskDelete(nullptr);
+}
+
+const char* printBitmapPrefetch(const String& url, uint32_t height, uint32_t& printed, uint8_t* spare) {
+  if (height == 0 || height > (uint32_t)PRINT_MAX_ROWS) return "invalid_height";
+  if (!tlsAllowedUrl(url)) return "invalid_url";
+  const size_t total = (size_t)height * PRINT_ROW_BYTES;
+  uint8_t* buffers[2] = {chunk, spare};
+  uint32_t rows = min<uint32_t>(PRINT_CHUNK_ROWS, height);
+  if (const char* err = fetchChunk(buffers[0], url, 0, (size_t)rows * PRINT_ROW_BYTES, total)) {
+    logf('e', "Bitmap rij 0 van %u: %s.", (unsigned)height, err);
+    return err;
+  }
+  uint32_t done = 0;
+  int current = 0;
+  while (done < height) {
+    rows = min<uint32_t>(PRINT_CHUNK_ROWS, height - done);
+    const uint32_t next = done + rows, nextRows = next < height ? min<uint32_t>(PRINT_CHUNK_ROWS, height - next) : 0;
+    Prefetch f = {&url, (size_t)next * PRINT_ROW_BYTES, (size_t)nextRows * PRINT_ROW_BYTES, total, buffers[current ^ 1], nullptr, xTaskGetCurrentTaskHandle()};
+    bool fetching = nextRows && xTaskCreate(prefetchTask, "prefetch", 16384, &f, 2, nullptr) == pdPASS;
+    const char* err = nullptr;
+    for (uint32_t band = 0; band < rows && !err; band += PRINT_BAND_ROWS) {
+      uint32_t n = min<uint32_t>(PRINT_BAND_ROWS, rows - band);
+      if (!waitReady()) {
+        logf('e', "Printer bleef bezig (CTS) bij rij %u.", (unsigned)(done + band));
+        err = "printer_busy";
+        break;
+      }
+      const uint8_t hdr[] = {0x1D, 'v', '0', 0, (uint8_t)PRINT_ROW_BYTES, 0, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8)};
+      uart.write(hdr, sizeof hdr);
+      uart.write(buffers[current] + band * PRINT_ROW_BYTES, n * PRINT_ROW_BYTES);
+      printed = done + band + n;
+    }
+    // Always wait: the helper writes into our buffer and reads `f` on this stack.
+    if (fetching) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (err) return err;
+    if (nextRows) {
+      const char* fetchErr = fetching ? f.err : fetchChunk(buffers[current ^ 1], url, f.start, f.length, total);
+      if (fetchErr) {
+        logf('e', "Bitmap rij %u van %u: %s.", (unsigned)next, (unsigned)height, fetchErr);
+        return fetchErr;
+      }
+    }
+    done = next;
+    current ^= 1;
   }
   return nullptr;
 }
@@ -225,7 +292,13 @@ void runJob(PrintJob* job) {
     escInit();
     uint32_t printed = 0, started = millis();
     if (job->bitmapUrl.length()) {
-      err = printBitmap(job->bitmapUrl, job->height, printed);
+      uint8_t* spare = settings.printPrefetch && job->height > (uint32_t)PRINT_CHUNK_ROWS ? (uint8_t*)malloc(sizeof chunk) : nullptr;
+      if (spare) {
+        err = printBitmapPrefetch(job->bitmapUrl, job->height, printed, spare);
+        free(spare);
+      } else {
+        err = printBitmap(job->bitmapUrl, job->height, printed);
+      }
       if (err && printed) printInterrupted();
       else if (!err) logf('i', "Geprint: %u rijen in %.1f s.", (unsigned)job->height, (millis() - started) / 1000.0f);
     }
@@ -281,10 +354,14 @@ void printerBegin(PrintStatusFn onStatus) {
                   digitalRead(PIN_PRINTER_CTS) ? "HIGH" : "LOW", ctsReady() ? "ready" : "busy");
   paper = queryPaper();
   lastPaperCheckMs = millis();
-  xTaskCreate(printerTask, "printer", 16384, nullptr, 3, nullptr);  // room for a TLS handshake
+  // Priority 3 unless M5 (setting print_low_priority) asks for 1; room for a TLS handshake.
+  xTaskCreate(printerTask, "printer", 16384, nullptr, settings.printLowPriority ? 1 : 3, &printerTaskHandle);
 }
 
-void printerReinit() { reinitWanted = true; }
+void printerReinit() {
+  reinitWanted = true;
+  if (printerTaskHandle) vTaskPrioritySet(printerTaskHandle, settings.printLowPriority ? 1 : 3);
+}
 
 bool printerEnqueue(PrintJob* job) {
   if (xQueueSend(queue, &job, 0) != pdTRUE) {

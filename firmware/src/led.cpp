@@ -18,6 +18,8 @@ struct Anim {
 SemaphoreHandle_t lock;
 Anim baseAnim, tempAnim;
 bool tempActive = false;
+bool overlayRunning = false;  // the temporary effect came from a declared overlay
+String overlayId;             // id of the last declared overlay shown
 LedSystem sys = LedSystem::None;
 uint32_t flashColor = 0;
 uint8_t flashLeft = 0;  // remaining on/off halves
@@ -195,6 +197,7 @@ bool ledApply(JsonObjectConst cmd, String& err) {
     baseAnim = a;
     tempActive = false;
   }
+  overlayRunning = false;
   xSemaphoreGive(lock);
   if (duration == 0 && a.effect != Effect::Pulse) {
     JsonDocument keep;
@@ -209,6 +212,44 @@ bool ledApply(JsonObjectConst cmd, String& err) {
   return true;
 }
 
+void ledDeclare(JsonObjectConst base, JsonObjectConst overlay, int32_t leftMs) {
+  Anim b;
+  if (base.isNull() || !parseEffect(base["effect"] | "", b.effect) || b.effect == Effect::Pulse) return;
+  if (!parseColor(base["color"] | "#FFFFFF", b.color)) return;
+  b.periodMs = constrain((long)(base["period_ms"] | 2000), 100L, 60000L);
+  b.brightness = constrain((int)(base["brightness"] | 255), 0, 255);
+  // Compare parsed values: a string compare on the colour's case would write flash every poll.
+  xSemaphoreTake(lock, portMAX_DELAY);
+  bool same = baseAnim.effect == b.effect && (b.effect == Effect::Off ||
+    (baseAnim.color == b.color && baseAnim.periodMs == b.periodMs && baseAnim.brightness == b.brightness));
+  xSemaphoreGive(lock);
+  String err;
+  if (!same) ledApply(base, err);  // ends any temporary effect, as a base command always did
+  if (overlay.isNull()) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (overlayRunning) tempActive = false;
+    overlayRunning = false;
+    xSemaphoreGive(lock);
+    return;
+  }
+  const char* id = overlay["id"] | "";
+  Anim a;
+  if (!*id || leftMs <= 0 || !parseEffect(overlay["effect"] | "", a.effect) || !parseColor(overlay["color"] | "#FFFFFF", a.color)) return;
+  a.periodMs = constrain((long)(overlay["period_ms"] | 2000), 100L, 60000L);
+  a.brightness = constrain((int)(overlay["brightness"] | 255), 0, 255);
+  a.startMs = millis();
+  a.untilMs = a.startMs + (uint32_t)min<int32_t>(leftMs, 600000);
+  xSemaphoreTake(lock, portMAX_DELAY);
+  // Once per id; again only if something (a base change) cut it short.
+  if (overlayId != id || !(tempActive && overlayRunning)) {
+    tempAnim = a;
+    tempActive = true;
+    overlayRunning = true;
+    overlayId = id;
+  }
+  xSemaphoreGive(lock);
+}
+
 void ledFlash(uint32_t rgb, uint8_t times) {
   xSemaphoreTake(lock, portMAX_DELAY);
   flashColor = rgb;
@@ -221,7 +262,9 @@ void ledFlash(uint32_t rgb, uint8_t times) {
 void ledDescribe(JsonObject out) {
   xSemaphoreTake(lock, portMAX_DELAY);
   Anim a = baseAnim;
+  String overlay = overlayId;
   xSemaphoreGive(lock);
+  if (overlay.length()) out["overlay"] = overlay;
   out["effect"] = effectName(a.effect);
   char c[8];
   snprintf(c, sizeof c, "#%06X", (unsigned)(a.color & 0xFFFFFF));

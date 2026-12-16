@@ -54,6 +54,8 @@ void settingsLoad() {
   settings.heatInterval = prefs.getUChar("heat_int", 40);
   settings.buttonNormallyClosed = prefs.getBool("btn_nc", false);
   settings.lowTxPower = prefs.getBool("low_tx", SLIP_DEFAULT_LOW_TX);
+  settings.printLowPriority = prefs.getBool("prt_lowpri", false);
+  settings.printPrefetch = prefs.getBool("prt_prefetch", false);
   settings.ledJson = prefs.getString("led", "");
   prefs.end();
 }
@@ -70,6 +72,8 @@ void settingsSave() {
   prefs.putUChar("heat_int", settings.heatInterval);
   prefs.putBool("btn_nc", settings.buttonNormallyClosed);
   prefs.putBool("low_tx", settings.lowTxPower);
+  prefs.putBool("prt_lowpri", settings.printLowPriority);
+  prefs.putBool("prt_prefetch", settings.printPrefetch);
   prefs.end();
 }
 

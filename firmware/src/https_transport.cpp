@@ -7,6 +7,7 @@
 #include <esp_timer.h>
 #include <time.h>
 #include "cloud.h"
+#include "led.h"
 #include "logbuf.h"
 #include "printer.h"
 #include "settings.h"
@@ -29,6 +30,20 @@ SemaphoreHandle_t lock;
 QueueHandle_t inbox;
 TaskHandle_t networkTaskHandle = nullptr;
 volatile bool connected = false, wakeRequested = true, reconfigure = false, blocked = false, storageFault = false;
+
+// Server move (config `server_url`), modelled on OTA: probe a session on the new origin,
+// persist it together with the previous one, and commit after the first good exchange.
+// Without one within two minutes of Wi-Fi time, go back. After the commit there is no
+// automatic fallback: an outage on the new host must not send the printer to an old host
+// that may be gone.
+enum class OriginChange : uint8_t { None, Switched, Committed, Reverted };
+String candidate;                  // proposed, not yet probed (under lock)
+String previousOrigin;             // during a trial (under lock)
+bool trial = false;
+uint32_t trialConnectedMs = 0, trialTick = 0;
+volatile OriginChange originChange = OriginChange::None;  // persisted by the main loop
+constexpr uint32_t OriginTrialMs = 120000;
+const char* DesiredTag = "{\"_desired\"";  // prefix of a declared-LED message in the inbox
 const char* volatile status = "disabled";
 
 // Status changes go to the device log, so the admin portal shows why a printer is offline.
@@ -171,6 +186,8 @@ void networkTask(void*) {
     xSemaphoreGive(lock);
     if (reset) {
       token = ""; expires = 0; failures = 0; blocked = false; connected = false; nextAt = 0; logsEnabled = true;
+      // A server address set in the hotspot portal wins over a move in progress.
+      if (trial) { trial = false; originChange = OriginChange::Committed; }
     }
     uint32_t now = millis();
     if (urgent && connected && !failures) nextAt = now;
@@ -183,7 +200,45 @@ void networkTask(void*) {
     base = origin; id = deviceId; secret = deviceSecret; snapshot = stateJson;
     xSemaphoreGive(lock);
     if (!validOrigin(base)) { connected = false; blocked = true; setStatus("invalid_url"); continue; }
-    if (!snapshot.length() || uxQueueSpacesAvailable(inbox) < postfax::MaxCommands) { nextAt = now + 100; continue; }
+    // Room for every command plus the declared LED of one reply.
+    if (!snapshot.length() || uxQueueSpacesAvailable(inbox) < postfax::MaxCommands + 1) { nextAt = now + 100; continue; }
+    if (trial) {
+      if (WiFi.status() == WL_CONNECTED) trialConnectedMs += now - trialTick;
+      trialTick = now;
+      if (trialConnectedMs >= OriginTrialMs) {
+        xSemaphoreTake(lock, portMAX_DELAY); origin = previousOrigin; String back = origin; xSemaphoreGive(lock);
+        logf('w', "Nieuwe server %s gaf geen antwoord, terug naar %s.", base.c_str(), back.c_str());
+        trial = false; token = ""; expires = 0; failures = 0; originChange = OriginChange::Reverted;
+        nextAt = millis();
+        continue;
+      }
+    }
+    String proposed;
+    bool quiet;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    proposed = candidate; quiet = count == 0;
+    xSemaphoreGive(lock);
+    if (proposed.length() && !trial && quiet && !printerBusy()) {
+      // Probe with the current boot id: if both hosts share a database, a new boot id
+      // would end the session the old host still serves.
+      xSemaphoreTake(lock, portMAX_DELAY); candidate = ""; xSemaphoreGive(lock);
+      JsonDocument session;
+      session["v"] = 1; session["device_id"] = id; session["secret"] = secret; session["boot_id"] = bootId;
+      String body; serializeJson(session, body);
+      HttpResult probe = post(proposed, "/api/device/v1/session", body, "");
+      JsonDocument decoded;
+      if (probe.code == 200 && !deserializeJson(decoded, probe.body) && decoded["v"] == 1 && goodToken(decoded["token"] | "") && decoded["expires_at"].is<uint64_t>()) {
+        logf('i', "Server gewisseld naar %s; bevestigd na de eerste geslaagde poll.", proposed.c_str());
+        xSemaphoreTake(lock, portMAX_DELAY); previousOrigin = base; origin = proposed; xSemaphoreGive(lock);
+        token = decoded["token"].as<const char*>(); expires = decoded["expires_at"].as<uint64_t>();
+        trial = true; trialConnectedMs = 0; trialTick = millis(); failures = 0;
+        originChange = OriginChange::Switched;
+      } else {
+        logf('w', "Nieuwe server %s weigert of is onbereikbaar (HTTP %d); blijft bij %s.", proposed.c_str(), probe.code, base.c_str());
+      }
+      nextAt = millis();
+      continue;
+    }
     // A storage fault no longer stops the transport: it only refuses new print jobs
     // (httpReservePrint), and clears itself once the event queue has drained.
     HttpResult response;
@@ -269,12 +324,35 @@ void networkTask(void*) {
       }
       if (valid) {
         // Allocate every command before acknowledging events or executing any.
-        char* commands[postfax::MaxCommands] = {}; size_t commandCount = 0;
+        char* commands[postfax::MaxCommands + 1] = {}; size_t commandCount = 0;
         for (JsonObjectConst command : decoded["commands"].as<JsonArrayConst>()) {
           size_t size = measureJson(command);
           commands[commandCount] = (char*)malloc(size + 1);
           if (!commands[commandCount]) { valid = false; break; }
           serializeJson(command, commands[commandCount++], size + 1);
+        }
+        // A declared LED goes to the main loop the same way, all or nothing, first in line.
+        // The time left on an overlay is counted here in server time and handed on as a
+        // duration from the moment of receipt.
+        JsonObjectConst desired = decoded["desired"]["led"];
+        if (valid && desired["base"].is<JsonObjectConst>()) {
+          JsonDocument message;
+          message["_desired"] = true;
+          message["base"] = desired["base"];
+          JsonObjectConst overlay = desired["overlay"];
+          int64_t left = 0;
+          if (overlay["until_ms"].is<uint64_t>()) left = (int64_t)overlay["until_ms"].as<uint64_t>() - (int64_t)decoded["server_time_ms"].as<uint64_t>();
+          if (!overlay.isNull()) message["overlay"] = overlay;
+          message["left_ms"] = (int32_t)max<int64_t>(0, min<int64_t>(left, 600000));
+          message["at"] = millis();
+          size_t size = measureJson(message);
+          char* encoded = (char*)malloc(size + 1);
+          if (!encoded) valid = false;
+          else {
+            serializeJson(message, encoded, size + 1);
+            memmove(commands + 1, commands, commandCount * sizeof(char*));
+            commands[0] = encoded; commandCount++;
+          }
         }
         if (valid) {
           xSemaphoreTake(lock, portMAX_DELAY);
@@ -289,10 +367,11 @@ void networkTask(void*) {
           logAck(logSeq);
           for (size_t i = 0; persisted && i < commandCount; ++i) { if (xQueueSend(inbox, &commands[i], 0) != pdTRUE) { free(commands[i]); logf('w', "Commando overgeslagen: wachtrij vol."); } commands[i] = nullptr; }
           connected = true; setStatus("connected"); failures = 0; badRequests = 0;
+          if (trial) { trial = false; originChange = OriginChange::Committed; logf('i', "Nieuwe server %s bevestigd.", base.c_str()); }
           nextAt = millis() + (more ? 1000 : decoded["next_poll_ms"].as<uint32_t>());
           ok = true;
         }
-        for (size_t i = 0; i < postfax::MaxCommands; ++i) if (commands[i]) free(commands[i]);
+        for (size_t i = 0; i < postfax::MaxCommands + 1; ++i) if (commands[i]) free(commands[i]);
       }
     }
     if (!ok) {
@@ -360,6 +439,13 @@ void httpCancelPrint(const String& jobId) {
 }
 void httpPublishState() { if (lock) { xSemaphoreTake(lock, portMAX_DELAY); wakeRequested = true; xSemaphoreGive(lock); } }
 void httpMarkStorageFault() { storageFault = true; connected = false; setStatus("storage_error"); }
+bool httpValidOrigin(const String& value) { return validOrigin(value); }
+void httpProposeOrigin(const String& value) {
+  if (!lock) return;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (value != origin) { candidate = value; wakeRequested = true; }
+  xSemaphoreGive(lock);
+}
 bool httpTransportIdle() {
   if (!lock) return true;
   xSemaphoreTake(lock, portMAX_DELAY);
@@ -381,6 +467,13 @@ void httpTransportBegin() {
   if (!lock || !inbox) { storageFault = true; status = "storage_error"; return; }
   loadTerminals();
   httpTransportReconfigure();
+  // A move that was not yet confirmed when the printer restarted carries on its trial.
+  Preferences prefs;
+  if (prefs.begin("postfax_http", true)) {
+    String previous = prefs.getString("prev_url", "");
+    prefs.end();
+    if (validOrigin(previous) && previous != origin) { previousOrigin = previous; trial = true; trialConnectedMs = 0; trialTick = millis(); }
+  }
   if (xTaskCreate(networkTask, "postfax_https", 16384, nullptr, 1, &networkTaskHandle) != pdPASS) { storageFault = true; status = "storage_error"; }
 }
 void httpTransportLoop() {
@@ -399,8 +492,35 @@ void httpTransportLoop() {
     lastSnapshot = millis();
   }
   if (lastSignature != signature) { lastSignature = signature; httpPublishState(); }
+  // Server moves are written to flash here, on the main loop, like every other setting.
+  OriginChange change = originChange;
+  if (change != OriginChange::None) {
+    originChange = OriginChange::None;
+    Preferences prefs;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    String now = origin, previous = previousOrigin;
+    xSemaphoreGive(lock);
+    // Only the latest change is seen: a switch confirmed before this loop ran shows up as
+    // Committed alone, so the current origin is always written, not just on Switched.
+    if (prefs.begin("postfax_http", false)) {
+      if (change == OriginChange::Switched) prefs.putString("prev_url", previous);
+      else prefs.remove("prev_url");
+      prefs.end();
+    }
+    if (settings.mqttUrl != now) { settings.mqttUrl = now; settingsSave(); }
+    httpPublishState();
+  }
   char* command = nullptr;
-  while (xQueueReceive(inbox, &command, 0) == pdTRUE) { cloudHandleCommand(command, strlen(command), "https"); free(command); }
+  while (xQueueReceive(inbox, &command, 0) == pdTRUE) {
+    if (!strncmp(command, DesiredTag, strlen(DesiredTag))) {
+      JsonDocument message;
+      if (!deserializeJson(message, command)) {
+        int32_t left = (message["left_ms"] | 0) - (int32_t)(millis() - (message["at"] | 0UL));
+        ledDeclare(message["base"], message["overlay"], left);
+      }
+    } else cloudHandleCommand(command, strlen(command), "https");
+    free(command);
+  }
 }
 bool httpTransportConnected() { return connected && WiFi.status() == WL_CONNECTED; }
 const char* httpTransportStatus() { return status; }

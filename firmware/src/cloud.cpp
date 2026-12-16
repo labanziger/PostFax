@@ -151,6 +151,12 @@ void cmdConfig(JsonObjectConst c, const char* id) {
     long b = c["printer_baud"];
     if (b < 1200 || b > 921600) return ack(id, false, "invalid_baud");
   }
+  String server;
+  if (!c["server_url"].isNull()) {
+    server = c["server_url"] | "";
+    while (server.endsWith("/")) server.remove(server.length() - 1);
+    if (!httpValidOrigin(server)) return ack(id, false, "invalid_server_url");
+  }
   if (c["name"].is<const char*>()) settings.name = String(c["name"].as<const char*>()).substring(0, 32);
   if (c["led_max"].is<int>()) settings.ledMax = constrain(c["led_max"].as<int>(), 0, 255);
   if (c["printer_baud"].is<long>()) settings.printerBaud = c["printer_baud"].as<long>();
@@ -163,10 +169,14 @@ void cmdConfig(JsonObjectConst c, const char* id) {
   }
   if (c["button_normally_closed"].is<bool>()) settings.buttonNormallyClosed = c["button_normally_closed"];
   if (c["low_tx_power"].is<bool>()) settings.lowTxPower = c["low_tx_power"];
+  if (c["print_low_priority"].is<bool>()) settings.printLowPriority = c["print_low_priority"];
+  if (c["print_prefetch"].is<bool>()) settings.printPrefetch = c["print_prefetch"];
   settingsSave();
   printerReinit();
   if (settings.lowTxPower) WiFi.setTxPower(WIFI_POWER_8_5dBm);
   ack(id, true);
+  // The move waits until this ack has reached the current server (httpProposeOrigin).
+  if (server.length()) { logf('i', "Verhuizen naar %s aangevraagd.", server.c_str()); httpProposeOrigin(server); }
   publishState();
 }
 
@@ -273,6 +283,10 @@ void cloudStateJson(JsonDocument& doc) {
   doc["device_id"] = settings.deviceId;
   doc["name"] = settings.name;
   doc["fw"] = SLIP_FW_VERSION;
+  // What this firmware understands beyond protocol v1 (docs/DEVICE-HTTPS-V1.md).
+  JsonArray caps = doc["caps"].to<JsonArray>();
+  caps.add("led_state"); caps.add("server_url"); caps.add("print_tuning");
+  doc["server"] = httpTransportOrigin();
   doc["board"] = SLIP_BOARD;
   doc["chip"] = ESP.getChipModel();
   doc["mac"] = WiFi.macAddress();
@@ -296,4 +310,6 @@ void cloudStateJson(JsonDocument& doc) {
   h["interval"] = settings.heatInterval;
   s["button_normally_closed"] = settings.buttonNormallyClosed;
   s["low_tx_power"] = settings.lowTxPower;
+  s["print_low_priority"] = settings.printLowPriority;
+  s["print_prefetch"] = settings.printPrefetch;
 }

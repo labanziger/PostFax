@@ -18,6 +18,9 @@ struct Settings {
   uint8_t heatDots = 11, heatTime = 120, heatInterval = 40;
   bool buttonNormallyClosed = false;  // false: closes to 3.3 V when pressed
   bool lowTxPower = SLIP_DEFAULT_LOW_TX;  // LOLIN C3 Mini v1.0 antenna fix
+  // Print tuning from REVIEW.md, both off by default until measured on hardware.
+  bool printLowPriority = false;  // M5: printer task at priority 1 instead of 3
+  bool printPrefetch = false;     // M6: download the next chunk while printing this one
 
   // last persistent LED state from the cloud, as JSON
   String ledJson;

@@ -19,7 +19,10 @@ extern "C" bool verifyRollbackLater() { return true; }
 namespace {
 Preferences prefs;
 bool validating = false;
-uint32_t validateDeadlineMs = 0;
+// M4: only time with Wi-Fi counts toward the trial, so a router hiccup right after an
+// update no longer rolls back a good build. A wall-clock ceiling stays: a build that
+// cannot bring up Wi-Fi at all must still roll back without a USB cable.
+uint32_t validateCeilingMs = 0, validateConnectedMs = 0, validateTickMs = 0;
 bool running = false;
 
 void rollbackAndRestart() {
@@ -72,7 +75,9 @@ void otaBootCheck() {
   Serial.printf("[ota] new firmware on trial, boot %u of %d\n", tries, OTA_MAX_BOOT_TRIES);
   if (tries > OTA_MAX_BOOT_TRIES) rollbackAndRestart();
   validating = true;
-  validateDeadlineMs = millis() + OTA_VALIDATE_TIMEOUT_MS;
+  validateTickMs = millis();
+  validateConnectedMs = 0;
+  validateCeilingMs = validateTickMs + OTA_VALIDATE_CEILING_MS;
 }
 
 void otaLoop(bool cloudConnected) {
@@ -86,8 +91,11 @@ void otaLoop(bool cloudConnected) {
     prefs.putString("rver", prefs.getString("ver", ""));
     prefs.end();
     Serial.println("[ota] new firmware confirmed");
-  } else if ((int32_t)(millis() - validateDeadlineMs) >= 0) {
-    rollbackAndRestart();
+  } else {
+    uint32_t now = millis();
+    if (WiFi.status() == WL_CONNECTED) validateConnectedMs += now - validateTickMs;
+    validateTickMs = now;
+    if (validateConnectedMs >= OTA_VALIDATE_TIMEOUT_MS || (int32_t)(now - validateCeilingMs) >= 0) rollbackAndRestart();
   }
 }
 

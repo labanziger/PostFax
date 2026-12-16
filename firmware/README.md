@@ -1,4 +1,19 @@
-# Slip / PostFax HTTPS firmware 0.3.1
+# Slip / PostFax HTTPS firmware 0.4.0
+
+## What changed in 0.4.0
+
+Built for C3 and S3; **not run on hardware yet.** Like 0.3.1, it sends nothing the live server (c6b4971) refuses: the additions sit inside `state` (`test/contract.test.js` checks this).
+
+- **Declared LED.** The printer reports `state.caps` with `led_state`. A server that knows this declares the LED in every poll reply, so a lost reply or a missed command no longer leaves the wrong light on. The base is applied only when it changes, so there is no flash write per poll. A glow or pulse is shown once per id. Older servers keep sending `led` commands, which still work.
+- **Moving to another server** without the hotspot: the `config` command takes `server_url`. The printer waits until its queue is empty and nothing is printing. It then opens a session on the new host with its current boot id and switches only if that works. It keeps the move after the first successful poll, or goes back after two minutes of Wi-Fi time without one, including across a restart. After that there is no automatic fallback. The admin portal offers this only to 0.4+ printers and asks for confirmation.
+- **OTA trial counts Wi-Fi time (M4).** A router hiccup right after an update no longer rolls back a good build. A ceiling of 10 minutes since boot remains, so a build that cannot reach Wi-Fi still rolls back without USB.
+- **Print tuning behind settings, off by default:**
+  - `print_low_priority` runs the printer task at priority 1 instead of 3 (M5).
+  - `print_prefetch` downloads the next 256-row chunk while the current one prints (M6). It costs a second 12 KB buffer and a 16 KB task stack during a job.
+  - Switch them on per printer from the admin portal's expert settings, and only while watching a test print.
+- **State additions:** `caps`, `server` (the current origin), `led.overlay`, and the two print settings.
+
+TLS keep-alive (M7) stays deferred; see REVIEW.md.
 
 ## What changed in 0.3.1
 
