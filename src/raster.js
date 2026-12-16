@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import { printerProfile as p, validateBitmap, estimatedLength } from './profile.js';
 import { hash, requireThat } from './security.js';
+import { atkinson, threshold, pack } from '../public/raster-core.js';
 
 for (const font of [fileURLToPath(new URL('../public/fonts/NotoSans.ttf',import.meta.url)), 'C:/Windows/Fonts/arial.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']) {
   try { if(GlobalFonts.registerFromPath(font, 'PostFax'))break; } catch { /* use platform font fallback */ }
@@ -15,22 +16,9 @@ try{GlobalFonts.registerFromPath(fileURLToPath(new URL('../public/fonts/NotoSans
 export function packRaster(pixels, width, height, dither = false) {
   validateBitmap(width, height, Buffer.alloc(height * p.bytes_per_row));
   if (pixels.length !== width * height) throw new Error('Onjuist aantal rasterpixels.');
-  const values = Float32Array.from(pixels);
-  const packed = Buffer.alloc(height * p.bytes_per_row);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const index = y * width + x;
-    const value = values[index];
-    const mono = value < 128 ? 0 : 255;
-    if (mono === 0) packed[y * p.bytes_per_row + (x >> 3)] |= 0x80 >> (x & 7);
-    if (dither) {
-      const error = (value - mono) / 8;
-      for (const [dx,dy] of [[1,0],[2,0],[-1,1],[0,1],[1,1],[0,2]]) {
-        const nx=x+dx, ny=y+dy;
-        if (nx>=0 && nx<width && ny<height) values[ny*width+nx] += error;
-      }
-    }
-  }
-  return packed;
+  // Same code as the browser editor (public/raster-core.js), so both always agree.
+  const mono = dither ? atkinson(pixels, width, height) : threshold(pixels);
+  return Buffer.from(pack(mono, width, height).buffer);
 }
 export function unpackRaster(bytes, width, height) {
   validateBitmap(width, height, bytes);

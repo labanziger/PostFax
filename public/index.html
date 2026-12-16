@@ -2,11 +2,16 @@
 <html lang="nl">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#2455D6">
-  <meta name="description" content="Maak vrienden. Verstuur papier. PostFax brengt jouw woorden en foto's naar de thermische printer van een vriend.">
+  <meta name="description" content="Maak vrienden. Verstuur papier. PostFax brengt jouw woorden, foto's en tekeningen naar de printer van een vriend.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="PostFax">
   <title>POSTFAX — The internet, on paper.</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon-180.png">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -15,7 +20,8 @@
   <header id="site-header"></header>
   <main id="main" tabindex="-1"><p class="loading">De postkamer gaat open…</p></main>
   <footer id="site-footer"></footer>
+  <nav id="tabbar" class="tabbar" aria-label="Navigatie"></nav>
   <div id="toast" role="status" aria-live="polite"></div>
-  <dialog id="confirm-dialog"><form method="dialog"><span class="eyebrow">Even zeker weten</span><h2 id="confirm-title">Bevestig je keuze</h2><p id="confirm-copy"></p><div class="actions"><button value="cancel" class="button secondary">Annuleren</button><button value="ok" class="button red">Bevestigen</button></div></form></dialog>
+  <dialog id="confirm-dialog"><form method="dialog"><span class="eyebrow">Even zeker weten</span><h2 id="confirm-title">Bevestig je keuze</h2><p id="confirm-copy"></p><div class="actions"><button value="cancel" class="button secondary">Annuleren</button><button value="ok" id="confirm-ok" class="button red">Bevestigen</button></div></form></dialog>
 </body>
 </html>

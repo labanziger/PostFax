@@ -1,264 +1,455 @@
-const $ = selector => document.querySelector(selector);
-const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const stamp = value => value ? new Intl.DateTimeFormat('nl-NL',{dateStyle:'medium',timeStyle:'short'}).format(Number(value)) : 'Nog geen contact';
-const cm = value => `${(Number(value)/10).toFixed(1).replace('.',',')} cm`;
-const paperMm = height => height/state.session.profile.rows_per_mm+state.session.profile.paper_feed_reserve_mm;
-const state = {session:null,friends:[],devices:[],dispatch:[],users:[],notifications:[],sims:[],blocks:[{type:'text',text:'',size:24,align:'left',font:'sans'}],revision:0,render:null,renderRevision:-1,rendering:false,previewError:'',recipient:'',authMode:'register',lastSent:null,search:'',avatar:undefined,refreshing:false,admin:null};
-let previewTimer,searchTimer,toastTimer,routeToken=0;
-const statuses = {pending:'Wacht op de knop',authorized:'Vrijgegeven',dispatched:'Verstuurd naar printer',accepted:'Door printer geaccepteerd',printing:'Wordt geprint',printed:'Printer meldt: geprint',failed:'Printprobleem',uncertain:'Bevestiging onzeker',discarded:'Weggegooid'};
-const errors={printer_busy:'De printer bleef langer dan 10 seconden bezet (CTS). Er kan al een deel geprint zijn.',paper_out:'Het papier is op.',no_wifi:'Wi-Fi viel weg.',invalid_url:'De downloadlink is ongeldig.',invalid_height:'De afdrukhoogte klopt niet.',download_failed:'De printer kon de afdruk niet downloaden.',size_mismatch:'De bestandsgrootte klopt niet.',download_incomplete:'De download werd onderbroken; er kan al een deel geprint zijn.',connection_lost:'De verbinding viel weg. Controleer het papier voordat je opnieuw probeert.',terminal_event_timeout:'De eindbevestiging ontbreekt. Er kan al geprint zijn.',backend_restart:'De server is herstart tijdens een print. Controleer de fysieke uitvoer.',device_rebooted:'De printer is herstart tijdens een print.',duplicate_ack_without_completion:'De printer herkent de opdracht, maar bevestigt de afloop niet.',bitmap_missing_or_invalid:'Het afdrukbestand is niet beschikbaar.',owner_confirmed_physical_output:'De ontvanger heeft de fysieke uitvoer gecontroleerd.',blocked:'De vriendschap is geblokkeerd.',friendship_revoked:'De vriendschap is verwijderd.'};
-const statusBadge=(s)=>`<span class="badge ${s==='printed'?'green':['failed','uncertain'].includes(s)?'red':s==='pending'?'yellow':''}">${esc(statuses[s]||s)}</span>`;
-function toast(message){$('#toast').textContent=message;$('#toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),5500);}
-async function api(url,body,method=body?'POST':'GET'){
-  const encoded=body?JSON.stringify(body):undefined;
-  if(encoded && new TextEncoder().encode(encoded).length>4000000)throw new Error('Je compositie is te groot. Gebruik minder of kleinere afbeeldingen.');
-  const res=await fetch(url,{method,headers:{'content-type':'application/json',...(state.session?.csrf?{'x-csrf-token':state.session.csrf}:{})},body:encoded,credentials:'same-origin'});
-  const data=await res.json();
-  if(!res.ok)throw new Error(data.error||'Er ging iets mis.');
-  return data;
+import {$, $$, esc, api, setCsrf, toast, confirmAction, copyText, patch, logList, ago, stamp, cm, ledInfo, imageFile, icons} from './ui.js';
+import {admin, adminPage, loadAdmin, refreshAdmin, adminActions, adminForms, adminChanges} from './admin.js';
+import * as composer from './composer.js';
+
+const state = {
+  session:null, friends:[], devices:[], dispatch:[], unclaimed:[], users:[], sims:[], search:'',
+  authMode: localStorage.getItem('postfax.known') ? 'login' : 'register', avatar:undefined, claimTried:false,
+};
+const paperMm = height => height / 8 + 12.5;
+const errors = {
+  printer_busy:'De printer bleef te lang bezet.', paper_out:'Het papier was op.', no_wifi:'De wifi viel weg.',
+  download_failed:'De printer kon de afdruk niet downloaden.', download_incomplete:'De download werd onderbroken.',
+  size_mismatch:'De bestandsgrootte klopte niet.', connection_lost:'De verbinding viel weg.',
+  terminal_event_timeout:'De printer bevestigde niet op tijd.', device_rebooted:'De printer herstartte tijdens het printen.',
+  backend_restart:'De server herstartte tijdens het printen.', cleared_by_admin:'Gestopt via beheer.',
+  bitmap_missing_or_invalid:'Het afdrukbestand ontbrak.', withdrawn:'Ingetrokken door de afzender.',
+  printer_removed:'De printer werd ontkoppeld.', blocked:'Contact geblokkeerd.', friendship_revoked:'Vriendschap verwijderd.',
+};
+const errorText = code => errors[code] || `Printerfout: ${code}`;
+function sentStatus(m) {
+  if (m.state === 'printed') return ['green', 'Geprint'];
+  if (m.state === 'discarded') return ['', m.error === 'withdrawn' ? 'Ingetrokken' : m.error === 'owner_confirmed_physical_output' ? 'Geprint' : 'Weggegooid'];
+  if (['authorized','dispatched','accepted','printing'].includes(m.state)) return ['blue', 'Wordt geprint'];
+  if (m.state === 'pending') return ['yellow', 'Wacht op de knop'];
+  return ['red', 'Probleem'];
 }
-function avatar(user,large=false){return user.avatar?`<img class="avatar ${large?'large':''}" src="${esc(user.avatar)}" alt="Profielfoto van ${esc(user.display_name)}">`:`<span class="avatar ${large?'large':''}" aria-hidden="true">${esc((user.display_name||user.username||'?')[0].toUpperCase())}</span>`;}
-function shell(){
-  const user=state.session?.user,path=location.pathname;
-  const links=[['/printing-room','Printing Room'],['/friends','Vrienden'],['/dispatch','Verzendboek'],['/press','Mijn drukpers']];
-  $('#site-header').innerHTML=`<div class="masthead"><a href="/" data-route class="brand" aria-label="PostFax voorpagina">POSTFAX<small>THE INTERNET, ON PAPER.</small></a><button class="mobile-toggle" data-action="menu" aria-expanded="false" aria-controls="main-nav">Menu</button><nav class="main-nav" id="main-nav" aria-label="Hoofdnavigatie">${links.map(([href,label])=>`<a href="${href}" data-route ${path===href?'aria-current="page"':''}>${label}${href==='/friends'&&state.friends.some(f=>f.relationship==='pending'&&f.requester!==user?.id)?' •':''}</a>`).join('')}</nav>${user?`<a href="/account" data-route class="account-link">${avatar(user)}<span class="account-name">@${esc(user.username)}</span></a>`:`<a href="/account" data-route class="button small">Doe mee</a>`}</div>`;
-  $('#site-footer').innerHTML=`<a href="/" data-route class="brand">POSTFAX</a><p>Make friends. Send paper.<br>Geen feed. Geen likes. Gewoon post.</p><div class="actions">${user&&state.session.simulator?'<a href="/simulator" data-route>Proefprinters</a>':''}${state.session?.admin?'<a href="/admin" data-route>Beheer</a>':''}<a href="/press" data-route>Printer aansluiten</a></div>`;
-}
-const pageTop=(kicker,title,copy)=>`<div class="page-top"><div><span class="eyebrow">${kicker}</span><h1>${title}</h1></div><p>${copy}</p></div>`;
-function frontPage(){return `<section class="front-hero"><div class="hero-inner"><div><div class="hero-kicker">EEN KLEIN NETWERK VOOR ECHTE POST</div><h1>MAKE<br>FRIENDS.<br><span class="cutout">SEND PAPER.</span></h1><p class="hero-copy">Een foto. Een lief briefje. Een bijzonder slecht gedicht. Van jouw scherm naar de printer van een vriend.</p><div class="actions"><a class="button yellow" href="${state.session.user?'/printing-room':'/account'}" data-route>Stuur iets om te bewaren</a><a href="#how-it-works" class="small-copy">Hoe werkt dat?</a></div></div><div class="hero-art" role="img" aria-label="Een groene PostFax-printer met een persoonlijke papieren brief"><div class="art-postmark">SPECIAL<br>DELIVERY<br>✳ POSTFAX ✳</div><div class="art-note">Zomaar.<br>Omdat ik aan<br>je dacht. ♡</div><div class="art-paper"><div class="paper-head">DEAR<br>HUMAN,</div><p>De wereld kan wel<br>wat goede post<br>gebruiken.</p><div class="paper-flower">✳ &nbsp; ♡ &nbsp; ✳</div></div><div class="printer-illustration"><div class="printer-top"></div><div class="printer-face">POSTFAX<div class="printer-led"></div><div class="printer-button"></div></div></div><div class="art-stamp">58 MM<br>OF HUMAN<br>CONNECTION</div><div class="art-caption">You've got actual mail.</div></div></div></section><div class="ticker">LESS SCROLLING. &nbsp;✳&nbsp; MORE CORRESPONDENCE. &nbsp;✳&nbsp; NO FEED. JUST PAPER.</div><section class="intro-grid" id="how-it-works"><div><span class="eyebrow">VAN DIGITAAL NAAR IETS ECHTS</span><h2>De beste<br>berichten<br>hebben randen.</h2><p class="editorial-copy">Niet alles hoeft op een scherm te blijven. PostFax maakt van een klein digitaal gebaar iets dat je kunt vasthouden.</p></div><div class="steps"><article class="step"><div class="step-symbol">✳</div><div><h3>Maak een vriend.</h3><p>Koppel je printer, zoek elkaar op en accepteer het vriendschapsverzoek. Jullie eigen kleine postverbinding.</p></div></article><article class="step"><div class="step-symbol">✎</div><div><h3>Maak iets persoonlijks.</h3><p>Schrijf, voeg een foto toe en bekijk precies hoe het op thermisch papier verschijnt. Zwart-wit, met karakter.</p></div></article><article class="step"><div class="step-symbol">●</div><div><h3>Laat het even wachten.</h3><p>De led van je vriend licht groen op. Eén druk op de fysieke knop opent de oudste post. Dubbel drukken print de wachtende stapel.</p></div></article></div></section><section class="pink-band"><span class="eyebrow">KLEIN PAPIER. GROTE AFSTANDEN.</span><h2>Somewhere, a printer is waiting.</h2><a href="/account" data-route class="button">Vind je nieuwe penvriend</a></section><section class="front-bottom"><article><span class="eyebrow">DE AFDRUK</span><h3>Een halve meter om iets te zeggen.</h3><p>Een bericht heeft maximaal 3900 rasterrijen op papier van 58 mm breed. Ongeveer 50 cm inclusief papiermarge; de precieze lengte hangt nog af van de printerkalibratie. Het voorbeeld toont de echte zwart-witpixels.</p></article><article><span class="eyebrow">DE AFSPRAAK</span><h3>Post, geen archief.</h3><p>Je krijgt een verzend- en printerbevestiging, zonder leesbewijs. Zodra de printer een geslaagde afdruk meldt, verwijderen we de berichtinhoud uit de actieve opslag. De kleine bevestiging blijft nog maximaal 90 dagen.</p></article></section>`;}
-function authPage(){
-  const register=state.authMode==='register';
-  return `<div class="page"><div class="auth-grid"><div class="auth-intro"><span class="eyebrow">JE EIGEN ADRES OP HET INTERNET</span><h1>HELLO,<br>HUMAN.</h1><p>Maak een account, sluit je drukpers aan en stuur iets dat niet weg te swipen is.</p><p class="small-copy muted">Een PostFax-printer met Slip v1-firmware nodig voor fysieke post. Je kunt lokaal ook twee proefprinters gebruiken.</p><span class="sticker">FRIENDSHIP, PRINTED.</span></div><div class="panel"><div class="auth-tabs" aria-label="Accountactie"><button data-action="auth-tab" data-mode="register" class="${register?'active':''}">Nieuw hier</button><button data-action="auth-tab" data-mode="login" class="${!register?'active':''}">Al een adres</button></div><h2>${register?'DOE MEE.':'WELKOM TERUG.'}</h2><form id="auth-form">${register?'<label class="field"><span>Jouw naam</span><input name="display_name" required maxlength="48" autocomplete="name" placeholder="Hoe mogen vrienden je noemen?"></label>':''}<label class="field"><span>Gebruikersnaam</span><input name="username" required minlength="3" maxlength="24" pattern="[a-z0-9_]{3,24}" autocomplete="username" autocapitalize="none" placeholder="bijvoorbeeld laurens"><div class="form-help">3–24 kleine letters, cijfers of underscores.</div></label><label class="field"><span>Wachtwoord</span><input type="password" name="password" required minlength="${register?12:1}" maxlength="128" autocomplete="${register?'new-password':'current-password'}"><div class="form-help">${register?'Minimaal 12 tekens. Bewaar je wachtwoord zorgvuldig; e-mailherstel is nog niet beschikbaar.':'Jouw persoonlijke toegang tot de postkamer.'}</div></label>${register&&state.session.invite_required?'<label class="field"><span>Uitnodigingscode</span><input name="invite_code" required autocomplete="off" placeholder="Jouw persoonlijke pilotcode"></label>':''}<button class="button red" type="submit">${register?'Maak mijn PostFax-account':'Open de postkamer'}</button><p class="form-help" id="auth-error" role="alert"></p></form></div></div></div>`;
-}
-function editorBlock(block,index){
-  const toolbar=`<div class="block-toolbar"><span>${block.type==='text'?'TEKST':'AFBEELDING'} / ${String(index+1).padStart(2,'0')}</span><div class="block-tools"><button data-action="block-up" data-index="${index}" aria-label="Blok omhoog" ${index===0?'disabled':''}>↑</button><button data-action="block-down" data-index="${index}" aria-label="Blok omlaag" ${index===state.blocks.length-1?'disabled':''}>↓</button><button data-action="block-remove" data-index="${index}" aria-label="Blok verwijderen">×</button></div></div>`;
-  if(block.type==='text')return `<section class="block">${toolbar}<div class="block-body"><label><span class="visually-hidden">Berichttekst, blok ${index+1}</span><textarea data-block="${index}" data-prop="text" maxlength="6000" placeholder="Lieve vriend,&#10;&#10;Ik moest even aan je denken…">${esc(block.text)}</textarea></label><div class="form-row"><label class="field"><span>Lettergrootte</span><select data-block="${index}" data-prop="size">${[20,24,32,40].map(v=>`<option value="${v}" ${v===block.size?'selected':''}>${v} px</option>`).join('')}</select></label><label class="field"><span>Uitlijning</span><select data-block="${index}" data-prop="align">${[['left','Links'],['center','Midden'],['right','Rechts']].map(([v,n])=>`<option value="${v}" ${v===block.align?'selected':''}>${n}</option>`).join('')}</select></label><label class="field"><span>Lettertype</span><select data-block="${index}" data-prop="font"><option value="sans">Helder</option><option value="mono" ${block.font==='mono'?'selected':''}>Typemachine</option></select></label></div></div></section>`;
-  return `<section class="block">${toolbar}<div class="block-body"><img class="image-edit-preview" src="${esc(block.data)}" alt="Jouw geüploade afbeelding"><div class="range-grid"><label>Hoogte <output>${block.height}</output> px<input type="range" min="80" max="1500" step="10" value="${block.height}" data-block="${index}" data-prop="height"></label><label>Helderheid<input type="range" min="-100" max="100" value="${block.brightness}" data-block="${index}" data-prop="brightness"></label><label>Contrast<input type="range" min=".3" max="2.5" step=".1" value="${block.contrast}" data-block="${index}" data-prop="contrast"></label></div><div class="crop-controls" aria-label="Uitsnede">${[['full','Hele foto'],['square','Vierkant'],['landscape','Liggend']].map(([crop,label])=>`<button data-action="crop" data-index="${index}" data-crop="${crop}" class="${(block.cropMode||'full')===crop?'active':''}">${label}</button>`).join('')}</div><p class="form-help">De foto hierboven is je origineel. De papierstrook toont de exacte uitsnede en dithering.</p></div></section>`;
-}
-function printingRoom(){
-  if(state.lastSent)return `<div class="page">${pageTop('HOT OFF THE PRESS','VERZONDEN.','De led staat klaar. De ontvanger kiest wanneer het papier komt.')}<div class="receipt"><span class="receipt-mark">POST ONDERWEG</span><h2>YOU'VE SENT<br>ACTUAL MAIL.</h2><p>Opgeslagen in de postwachtrij. De printer wacht op een fysieke druk op de knop.</p><dl><dt>Aan</dt><dd>@${esc(state.lastSent.recipient)}</dd><dt>Verzonden</dt><dd>${stamp(state.lastSent.at)}</dd><dt>Verzendnummer</dt><dd>${esc(state.lastSent.id)}</dd></dl><div class="actions"><button class="button red" data-action="new-message">Nog iets sturen</button><a href="/dispatch" data-route class="button secondary">Verzendboek</a></div></div></div>`;
-  const friends=state.friends.filter(f=>f.relationship==='accepted');
-  return `<div class="page">${pageTop('DE POSTFAX WERKTAFEL','PRINTING ROOM.','Jouw woorden. Hun papier. Maak iets kleins dat een grote afstand overbrugt.')}<div class="room-grid"><section class="desk" aria-label="Bericht samenstellen"><div class="desk-heading"><span class="eyebrow">EEN STUKJE VAN JOU</span><span class="sticker">PRINT SOMETHING GOOD</span></div><label class="field recipient-field"><span>Beste…</span><select id="recipient"><option value="">Kies een vriend</option>${friends.map(f=>`<option value="${f.id}" ${state.recipient===f.id?'selected':''} ${!f.has_printer?'disabled':''}>${esc(f.display_name)} (@${esc(f.username)})${!f.has_printer?' — nog geen printer':''}</option>`).join('')}</select></label>${!friends.length?'<div class="notice">Je adresboek is nog leeg. <a href="/friends" data-route>Maak eerst een vriend</a>, dan kun je elkaar post sturen.</div>':''}<div id="editor-blocks">${state.blocks.map(editorBlock).join('')}</div><div class="add-blocks"><button class="button small secondary" data-action="add-text">+ Tekstblok</button><label class="button small secondary upload-button">+ Foto toevoegen<input type="file" id="image-upload" accept="image/png,image/jpeg,image/webp"></label></div><p class="form-help">Alles wordt zwart-wit. Maximaal 4 MB per foto, maximaal 16 blokken. Je compositie blijft alleen tijdens het schrijven in deze browser.</p></section><aside class="preview-section" aria-label="Exact afdrukvoorbeeld"><div class="preview-heading"><span class="eyebrow">ZO KOMT HET UIT DE PRINTER</span><span class="badge">1 BIT / 384 PX</span></div><div class="paper-bed"><div class="thermal-paper" id="canonical-preview"><p class="placeholder">Een leeg stukje papier.<br>Er kan nog van alles op.</p></div></div><div class="preview-ruler"><span>58 mm papier</span><span>48 mm afdruk</span></div><div class="length-meter"><label for="paper-length"><span id="length-label">0 cm papier</span><span>~50 cm max.</span></label><progress id="paper-length" max="500" value="0"></progress><p class="form-help" id="paper-remaining">3900 rasterrijen beschikbaar. Lengte is een schatting; nog niet fysiek gekalibreerd.</p></div><div id="preview-error" class="preview-error" role="alert"></div><button id="send-message" class="send-button" data-action="send" disabled>POST OP DE BUS</button><p class="form-help">Versturen zet de led aan. Alleen de fysieke knop geeft jouw persoonlijke post vrij voor printen.</p></aside></div></div>`;
-}
-function contactCard(user){
-  const relation=user.relationship,me=state.session.user.id;
-  let buttons='';
-  if(relation==='accepted')buttons=`<a href="/printing-room?to=${user.id}" data-route class="button small">Stuur post</a><span class="badge green">Vrienden</span>`;
-  else if(relation==='pending'&&user.requester===me)buttons=`<span class="badge yellow">Verzoek verstuurd</span><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="cancel">Intrekken</button>`;
-  else if(relation==='pending')buttons=`<button class="button small blue" data-action="friend" data-id="${user.id}" data-kind="accept">Accepteren</button><button class="button small secondary" data-action="friend" data-id="${user.id}" data-kind="decline">Afwijzen</button>`;
-  else if(relation==='blocked')buttons=user.blocked_by===me?`<span class="badge red">Geblokkeerd</span><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="unblock">Deblokkeren</button>`:'<span class="badge">Niet beschikbaar</span>';
-  else buttons=`<button class="button small" data-action="friend" data-id="${user.id}" data-kind="request">Vrienden worden</button>`;
-  return `<article class="contact"><div class="contact-header">${avatar(user,true)}<div><h3>${esc(user.display_name)}</h3><div class="username">@${esc(user.username)}</div></div></div><p>${esc(user.bio||'Een nieuw adres voor goede post.')}</p><div class="actions">${buttons}</div>${relation==='accepted'?`<div class="secondary-actions"><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="remove">Vriend verwijderen</button><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="block">Blokkeren</button></div>`:!relation||relation==='declined'?`<div class="secondary-actions"><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="block">Blokkeren</button></div>`:''}</article>`;
-}
-function friendsPage(){return `<div class="page">${pageTop('JE PERSOONLIJKE ADRESBOEK','MAKE FRIENDS.','Geen volgers of likes. Gewoon mensen naar wie je iets wilt sturen.')}<div id="friends-content">${friendsContent()}</div><h2 class="section-title">NIEUWE ADRESSEN ONTDEKKEN</h2><form id="search-form" class="friend-search"><label class="visually-hidden" for="user-search">Zoek een gebruiker</label><input id="user-search" class="search-input" value="${esc(state.search)}" type="search" maxlength="48" placeholder="Zoek op naam of @gebruikersnaam"><button class="button" type="submit">Zoeken</button></form><div id="search-results" class="friends-grid">${state.users.length?state.users.map(contactCard).join(''):'<p class="empty">Nog geen andere adressen gevonden.</p>'}</div></div>`;}
-function friendsContent(){
-  const incoming=state.friends.filter(f=>f.relationship==='pending'&&f.requester!==state.session.user.id),friends=state.friends.filter(f=>f.relationship==='accepted'),other=state.friends.filter(f=>f.relationship!=='accepted'&&!incoming.includes(f)&&f.relationship!=='declined');
-  return `${incoming.length?`<h2 class="section-title">ER IS EEN VRIENDSCHAPSVERZOEK</h2><div class="friends-grid">${incoming.map(contactCard).join('')}</div>`:''}<h2 class="section-title">VRIENDEN / ${friends.length}</h2><div class="friends-grid">${friends.length?friends.map(contactCard).join(''):'<div class="empty">Hier begint je kleine correspondentienetwerk. Zoek hieronder iemand op en stuur een verzoek.</div>'}</div>${other.length?`<h2 class="section-title">VERZOEKEN & BLOKKADES</h2><div class="friends-grid">${other.map(contactCard).join('')}</div>`:''}`;
-}
-function dispatchPage(){return `<div class="page">${pageTop('ALLEEN DE BEVESTIGING BLIJFT','VERZENDBOEK.','Een klein spoor van waar je post naartoe ging. De inhoud wordt geen digitaal archief.')}<div class="notice">“Printer meldt: geprint” betekent dat de firmware de gegevens naar de printer heeft verstuurd zonder gedetecteerde fout. Het is geen leesbewijs of onafhankelijke controle van iedere papierregel.</div><div id="dispatch-content">${dispatchContent()}</div></div>`;}
-function dispatchContent(){return state.dispatch.length?`<div class="table-wrap"><table><thead><tr><th>Aan</th><th>Op de bus</th><th>Papier</th><th>Status</th></tr></thead><tbody>${state.dispatch.map(m=>`<tr><td><strong>${esc(m.display_name)}</strong><br><span class="mono small-copy">@${esc(m.recipient)}</span></td><td class="small-copy">${stamp(m.created_at)}${m.printed_at?`<br>Afloop: ${stamp(m.printed_at)}`:''}</td><td class="mono">~${cm(paperMm(m.height))}</td><td>${statusBadge(m.state)}${m.error?`<p class="small-copy">${esc(errors[m.error]||`Printerfout: ${m.error}`)}</p>`:''}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty"><p>Je eerste stukje papier moet nog op pad.</p><a class="button" href="/printing-room" data-route>Maak een bericht</a></div>';}
-function deviceCards(){return state.devices.length?state.devices.map(d=>`<article class="device-card"><div class="actions"><span class="badge ${d.online?'green':'red'}">${d.online?'Verbonden':'Offline / niet actueel'}</span><span class="eyebrow">JOUW DRUKPERS</span></div><h2>${esc(d.name)}</h2><p class="mono">${esc(d.id)}<br>Slip ${esc(d.fw||'onbekend')} / ${esc(d.board||'nog niet gerapporteerd')}</p><div class="device-stats"><div><small>PAPIER</small><strong>${esc({ok:'Beschikbaar',near_end:'Bijna op',out:'Op',unknown:'Onbekend'}[d.paper]||'Onbekend')}</strong></div><div><small>POST WACHT</small><strong>${d.pending} bericht${d.pending===1?'':'en'}</strong></div><div><small>PRINTER</small><strong>${d.printer==='busy'?'Bezig':d.printer==='idle'?'In rust':'Onbekend'}</strong></div></div><div class="actions"><button class="button small" data-action="device" data-id="${d.id}" data-kind="identify" ${d.online?'':'disabled'}>Dit is mijn printer</button><button class="button small secondary" data-action="device" data-id="${d.id}" data-kind="get_state" ${d.online?'':'disabled'}>Status vernieuwen</button></div><p class="form-help">Laatst gehoord: ${stamp(d.state_at)}. Onbekende papierstatus betekent dat de printer dit niet bevestigt.</p>${d.queue.length?`<h3 class="section-title">OP PAPIER WACHTEN</h3><p class="small-copy">Alleen de afzender en bezorgstatus staan hier. De inhoud ontdek je op papier.</p>${d.queue.map(m=>`<div class="queue-item"><div class="actions"><strong>Post van @${esc(m.sender)}</strong>${statusBadge(m.state)}</div><p class="small-copy">${stamp(m.created_at)} / ~${cm(paperMm(m.height))}${m.error?`<br>${esc(errors[m.error]||`Printerfout: ${m.error}`)}`:''}</p><div class="actions">${['failed','uncertain'].includes(m.state)?`<button class="button small" data-action="resolve" data-id="${m.id}" data-kind="retry">Terug in de wachtrij</button>${m.state==='uncertain'?`<button class="button small secondary" data-action="resolve" data-id="${m.id}" data-kind="printed">Papier gecontroleerd: afgedrukt</button>`:''}`:''}${['pending','authorized','failed'].includes(m.state)?`<button class="link-button" data-action="resolve" data-id="${m.id}" data-kind="discard">Weggooien</button>`:''}</div></div>`).join('')}`:'<p class="notice">De postkamer is leeg. Zodra een vriend iets stuurt, licht je led groen op.</p>'}<details><summary>Verbinding, eigendom & herstel</summary><p class="small-copy">Blauw ademend: hotspot open. Rood: geen Wi-Fi. Gedimd oranje: wel Wi-Fi, geen cloud. Houd de fysieke knop 5 seconden vast om de bestaande instelportal te openen.</p><div class="actions">${[['ping','Verbinding testen'],['open_portal','Hotspot openen'],['reboot','Herstarten'],['reset_credentials','MQTT-sleutel opnieuw toelaten'],['remove','Printer ontkoppelen']].map(([kind,label])=>`<button class="link-button" data-action="device" data-id="${d.id}" data-kind="${kind}">${label}</button>`).join('')}</div></details></article>`).join(''):'<div class="panel pink"><span class="eyebrow">EEN ADRES ZOEKT EEN DRUKPERS</span><h2>JOUW PAPIER<br>BEGINT HIER.</h2><p>Sluit je bestaande Slip-printer aan. Na de eerste verbinding print hij een speciale PostFax-claimbon. Daarmee koppel je hem veilig aan jouw account.</p><p class="small-copy">De lokale instelbon verschijnt pas als je op de knop drukt terwijl de blauwe hotspot actief is.</p></div>';}
-function pressPage(){const code=new URLSearchParams(location.search).get('code')||'';return `<div class="page">${pageTop('DE POSTKAMER BIJ JOU THUIS','MIJN DRUKPERS.','Eén klik voor de oudste post. Dubbel voor de stapel die nu op je wacht.')}<div class="press-grid"><section id="devices-content">${deviceCards()}</section><aside><section class="onboarding"><span class="eyebrow">EEN PRINTER KOPPELEN</span><h2>SPECIALE<br>BEZORGING.</h2><ol><li>Zet je printer aan. Houd zo nodig de knop 5 seconden vast: de blauwe hotspot opent.</li><li>Druk op de knop voor de lokale instelbon met Wi-Fi-wachtwoord. Verbind met <strong>Slip-XXXX</strong>.</li><li>Open <code>http://192.168.4.1</code>. Stel jouw Wi-Fi in via Configure WiFi en ${state.session.transport==='https-poll'?'het PostFax-cloudadres':'het PostFax-brokeradres'} via Setup: <code>${esc(state.session.transport==='https-poll'?location.origin:state.session.broker_url)}</code>.</li><li>Na de cloudverbinding komt er een PostFax-claimbon met QR-code. Scan die of voer hieronder de code in.</li></ol><form id="claim-form"><label class="field"><span>Code op je PostFax-bon</span><input class="claim-input" name="code" required minlength="32" maxlength="64" value="${esc(code)}" placeholder="32 tekens van je claimbon" autocomplete="off" autocapitalize="characters"><div class="form-help">Spaties en streepjes mag je weglaten. De code is 15 minuten geldig.</div></label><button class="button blue" type="submit">Koppel mijn drukpers</button></form></section><div class="notice warning" ${state.session.transport==='https-poll'?'hidden':''}>Lokaal ontwikkelnetwerk: je printer moet het LAN-adres van de server kunnen bereiken. Productie via verschillende internetnetwerken vereist eerst een ingebouwde root-CA en geverifieerde MQTT/HTTPS-TLS. Zie de lokale handleiding.</div>${state.session.simulator?'<div class="panel yellow"><span class="eyebrow">GEEN PAPIER BIJ DE HAND?</span><h3>Probeer een protocolprinter.</h3><p>De lokale proefprinter praat echt MQTT, downloadt echte bitmaps en gebruikt precies dezelfde wachtrij.</p><a href="/simulator" data-route class="button small">Open de proefdrukkerij</a></div>':''}</aside></div></div>`;}
-function accountPage(){const u=state.session.user;return `<div class="page">${pageTop('JE POSTFAX-ADRES','DEAR '+esc(u.display_name.split(' ')[0])+'.','Jij bepaalt hoe je vindbaar bent. De rest bewaren we graag voor het papier.')}<div class="account-grid"><section class="panel"><h2>JOUW ADRESKAART.</h2><form id="profile-form"><div class="contact-header">${avatar(u,true)}<strong class="mono">@${esc(u.username)}</strong></div><label class="field"><span>Naam</span><input name="display_name" value="${esc(u.display_name)}" required maxlength="48" autocomplete="name"></label><label class="field"><span>Een klein stukje over jou</span><textarea name="bio" maxlength="280">${esc(u.bio)}</textarea></label><label class="field"><span>Profielfoto</span><input id="avatar-upload" type="file" accept="image/png,image/jpeg,image/webp"><div class="form-help" id="avatar-info">PNG, JPEG of WebP. Maximaal 4 MB.</div></label><label class="field"><input type="checkbox" name="discoverable" ${u.discoverable?'checked':''}>Anderen mogen mij vinden</label><button class="button blue" type="submit">Bewaar mijn adreskaart</button></form></section><div><section class="panel mint"><span class="eyebrow">JOUW PERSOONLIJKE TOEGANG</span><h2>EEN NIEUWE SLEUTEL.</h2><form id="password-form"><label class="field"><span>Huidig wachtwoord</span><input name="current" type="password" required autocomplete="current-password"></label><label class="field"><span>Nieuw wachtwoord</span><input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label><button class="button" type="submit">Wachtwoord wijzigen</button></form></section><div class="notice">Je berichten zijn geen archief. Afgedrukte inhoud wordt uit de actieve opslag gewist; bevestigingen blijven maximaal 90 dagen. Back-ups kunnen nog maximaal 7 dagen bevatten, afhankelijk van de ingestelde beheerpolicy.</div><button class="button secondary" data-action="logout">Uitloggen</button></div></div></div>`;}
-function simulatorPage(){return `<div class="page">${pageTop('DE LOKALE PROEFDRUKKERIJ','PAPIER ZONDER PAPIER.','Development-only. Echte MQTT-berichten, dezelfde backend en zichtbare proefafdrukken.')}<div class="notice">Elke proefprinter heeft een eigen Slip-identiteit, geheime brokerlogin en claimbon. Voeg in een tweede browsersessie een tweede account en proefprinter toe om de hele correspondentie te testen. Het papier hieronder is de uitvoer van gesimuleerde hardware en blijft alleen tijdelijk in het geheugen.</div><form id="sim-create" class="friend-search"><label class="visually-hidden" for="sim-name">Naam van de proefprinter</label><input id="sim-name" class="search-input" name="name" maxlength="32" placeholder="Bijvoorbeeld: Keukentafel"><button type="submit" class="button red">+ Proefprinter</button></form><div id="sim-content" class="sim-grid">${simCards()}</div></div>`;}
-function simCards(){return state.sims.length?state.sims.map(sim=>`<article class="sim-card"><span class="eyebrow">SLIP v1 / ${esc(sim.id)}</span><h2>${esc(sim.name)}</h2><div class="actions"><span class="badge ${sim.online?'green':'red'}">${sim.online?'Online':'Offline'}</span><span class="badge">Papier: ${esc(sim.paper)}</span><span class="badge">${sim.speed==='fast'?'Versneld':'20 rijen/sec'}</span></div><div class="sim-control-panel"><span class="sim-led ${sim.led.effect!=='off'?'on':''} ${esc(sim.led.effect)}" role="img" aria-label="Led-effect ${esc(sim.led.effect)}"></span><div class="sim-buttons">${[['short','Eén klik'],['double','Dubbelklik'],['long','Lang indrukken']].map(([kind,label])=>`<button class="button small" data-action="sim-control" data-id="${sim.id}" data-kind="${kind}">${label}</button>`).join('')}</div></div><div class="actions"><button class="button small secondary" data-action="sim-control" data-id="${sim.id}" data-kind="${sim.online?'offline':'online'}">${sim.online?'Verbinding verbreken':'Opnieuw verbinden'}</button><button class="button small secondary" data-action="sim-control" data-id="${sim.id}" data-kind="${sim.paper==='out'?'paper_ok':'paper_out'}">${sim.paper==='out'?'Papier aanvullen':'Papier op'}</button></div><details class="sim-faults"><summary>Foutscenario's & snelheid</summary><div class="sim-buttons">${[['lose_terminal','Volgende eindbevestiging verliezen'],['partial_download','Volgende download onderbreken'],['printer_busy','Volgende CTS-timeout'],['paper_unknown','Papierstatus onbekend'],['reboot','Printer herstarten'],[sim.speed==='fast'?'normal_speed':'fast_speed',sim.speed==='fast'?'Werkelijke printsnelheid':'Versneld testen']].map(([kind,label])=>`<button class="button small secondary" data-action="sim-control" data-id="${sim.id}" data-kind="${kind}">${label}</button>`).join('')}</div><p class="form-help">${sim.fail_next?'Fout voor volgende print: '+esc(sim.fail_next):'Geen fout klaargezet.'}</p></details><h3 class="section-title">UIT DE PRINTER / ${sim.printer==='busy'?'BEZIG':'IN RUST'}</h3><div class="sim-output">${sim.printed.length?sim.printed.map(item=>`<div class="sim-paper"><img src="${esc(item.url)}" alt="${item.claim_url?'PostFax-claimbon':'Proefafdruk op thermisch papier'}" loading="lazy"><p class="mono">~${cm(item.estimated_mm)} / ${stamp(item.at)}${item.partial?' / GEDEELTELIJK':''}</p>${item.claim_url?`<a href="${esc(item.claim_url)}" data-route class="button blue small">Gebruik deze claimbon</a>`:''}</div>`).join(''):'<p class="small-copy">De eerste claimbon is onderweg. Deze wordt echt gerenderd en gedownload.</p>'}</div><details><summary class="section-title">ONTVANGEN MQTT-COMMANDO'S</summary><div class="sim-log">${sim.commands.map(c=>`${stamp(c.at)} &nbsp; ${esc(c.type)}${c.job_id?' / '+esc(c.job_id.slice(0,8)):''}`).join('<br>')}</div></details></article>`).join(''):'<div class="empty">Maak een proefprinter en wacht op zijn claimbon. Koppel hem vervolgens aan dit account.</div>';}
-function adminPage(){const data=state.admin;return `<div class="page">${pageTop('ALLEEN VOOR BEHEERDERS','ACHTER DE PERS.','Diagnostiek, expliciete expertinstellingen en gecontroleerde firmware-updates.')}<div class="admin-grid"><section class="panel"><h2>PRODUCTIEGATES.</h2>${data?data.production_gates.length?`<ul class="gate-list">${data.production_gates.map(g=>`<li>${esc(g)}</li>`).join('')}</ul>`:'<p>Alle configuratiegates zijn ingevuld. Bewijs blijft vereist.</p>':'<p>Beheergegevens laden…</p>'}<p class="form-help">Geen backend kan op afstand vaststellen welke root-CA in de ESP32 is ingebouwd. Handmatige bewijsregistratie is nodig.</p></section><section class="panel mint"><h2>FIRMWARE-RELEASE.</h2><form id="release-form"><label class="field"><span>Board</span><select name="board"><option>lolin_c3_mini</option><option>lolin_s3_mini</option></select></label><label class="field"><span>Versie</span><input name="version" required maxlength="32" placeholder="0.2.0"></label><label class="field"><span>ESP .bin-bestand</span><input name="binary" type="file" accept=".bin" required></label><button class="button" type="submit">Release opslaan</button></form></section><section class="panel"><h2>BEWUST UPDATEN.</h2><form id="ota-form"><label class="field"><span>Printer</span><select name="device_id" required><option value="">Kies printer</option>${(data?.devices||[]).map(d=>`<option value="${d.id}">${d.id} / ${esc(d.state.board)}</option>`).join('')}</select></label><label class="field"><span>Release</span><select name="release_id" required><option value="">Kies release</option>${(data?.releases||[]).map(r=>`<option value="${r.id}">${esc(r.board)} / ${esc(r.version)} / ${r.size} bytes</option>`).join('')}</select></label><button class="button red" type="submit">OTA starten</button></form><p class="form-help">Boardmatching, beschikbaarheid, SHA-256 en productiegates worden op de server gecontroleerd. De simulator installeert geen firmware.</p></section><section class="panel yellow"><h2>EXPERTINSTELLINGEN.</h2><form id="config-form"><label class="field"><span>Printer</span><select name="device_id" required>${(data?.devices||[]).map(d=>`<option value="${d.id}">${d.id}</option>`).join('')}</select></label><label class="field"><span>Ondersteunde config-velden als JSON</span><textarea name="settings" required placeholder='{"led_max":128,"name":"Keuken"}'></textarea></label><button class="button secondary" type="submit">Instellingen versturen</button></form><p class="form-help">Baudrate moet bij de fysieke printer passen. Warmte en baudrate worden nooit automatisch aangepast.</p></section></div><h2 class="section-title">APPARATEN & ACTUELE STATE</h2><pre class="admin-data">${esc(JSON.stringify(data?.devices||[],null,2))}</pre><h2 class="section-title">PRINTJOBS & OTA</h2><pre class="admin-data">${esc(JSON.stringify({jobs:data?.jobs,ota:data?.ota},null,2))}</pre><h2 class="section-title">COMMANDO'S & AUDIT / ZONDER BERICHTINHOUD</h2><pre class="admin-data">${esc(JSON.stringify({commands:data?.commands,audit:data?.audit},null,2))}</pre></div>`;}
-function paint(){
-  shell();let html;const path=location.pathname;
-  if(path==='/')html=frontPage();
-  else if(!state.session.user)html=authPage();
-  else if(path==='/printing-room')html=printingRoom();
-  else if(path==='/friends')html=friendsPage();
-  else if(path==='/dispatch')html=dispatchPage();
-  else if(path==='/press'||path==='/claim')html=pressPage();
-  else if(path==='/account')html=accountPage();
-  else if(path==='/simulator'&&state.session.simulator)html=simulatorPage();
-  else if(path==='/admin'&&state.session.admin)html=adminPage().replace('<h2 class="section-title">APPARATEN & ACTUELE STATE</h2>',`<section class="panel pink"><span class="eyebrow">VASTE DIAGNOSTISCHE BON</span><h2>MEET HET PAPIER.</h2><form id="calibration-form"><div class="form-row"><label class="field"><span>Printer</span><select name="device_id" required>${(state.admin?.devices||[]).map(d=>`<option value="${d.id}">${d.id}</option>`).join('')}</select></label><label class="field"><span>Testlengte</span><select name="height"><option value="96">Kleine protocoltest / 96 rijen</option><option value="3900">Maximale kalibratie / 3900 rijen</option></select></label></div><button class="button red" type="submit">Diagnostische bon printen</button></form><p class="form-help">Systeemuitzondering: deze vaste beheerbon print na jouw bevestiging. 3900 rijen = 187200 bytes, twee feedregels. Meet het totale papier inclusief feed; maximaal 500 mm is het doel, nog geen geverifieerde meting.</p></section><h2 class="section-title">APPARATEN & ACTUELE STATE</h2>`);
-  else html='<div class="page"><h1>VERKEERD ADRES.</h1><a href="/" data-route class="button">Naar de voorpagina</a></div>';
-  $('#main').innerHTML=html;
-  document.title=({ '/':'POSTFAX — The internet, on paper.','/printing-room':'Printing Room — PostFax','/friends':'Vrienden — PostFax','/dispatch':'Verzendboek — PostFax','/press':'Mijn drukpers — PostFax','/claim':'Printer koppelen — PostFax','/account':'Mijn adreskaart — PostFax','/simulator':'Proefdrukkerij — PostFax','/admin':'Beheer — PostFax' })[path]||'PostFax';
-  if(path==='/printing-room'&&state.session.user&&!state.lastSent){paintPreview();if(!state.render&&!state.rendering)queuePreview();}
-}
-async function loadData(){
-  if(!state.session.user)return;
-  Object.assign(state,await api('/api/snapshot'));
-  if(location.pathname==='/friends')state.users=await api('/api/users?q='+encodeURIComponent(state.search));
-  if(location.pathname==='/simulator'&&state.session.simulator)state.sims=await api('/api/dev/sim');
-  if(location.pathname==='/admin'&&state.session.admin)state.admin=await api('/api/admin');
-}
-async function go(url,replace=false){
-  const target=new URL(url,location.origin);if(target.origin!==location.origin){location.href=url;return;}
-  const token=++routeToken;history[replace?'replaceState':'pushState']({},'',target.pathname+target.search+target.hash);
-  const recipient=target.searchParams.get('to');if(recipient)state.recipient=recipient;
-  await loadData();if(token!==routeToken)return;paint();window.scrollTo({top:0});$('#main').focus({preventScroll:true});
-}
-function paintPreview(){
-  if(!$('#canonical-preview'))return;
-  const ready=state.render&&state.renderRevision===state.revision;
-  if(state.render)$('#canonical-preview').innerHTML=`<img src="${esc(state.render.preview_url)}" alt="Exact monochroom afdrukvoorbeeld, ${state.render.height} rasterrijen">`;
-  else $('#canonical-preview').innerHTML=`<p class="placeholder">${state.rendering?'De inkt droogt…<br>Je afdruk wordt gerenderd.':'Een leeg stukje papier.<br>Er kan nog van alles op.'}</p>`;
-  const mm=state.render?.estimated_mm||0,target=state.session.profile.max_message_length_mm;
-  $('#length-label').textContent=state.render?`~${cm(mm)} papier`:'0 cm papier';$('#paper-length').value=mm;
-  $('#paper-length').max=target;
-  $('#paper-remaining').textContent=state.render?`${state.render.height} / ${state.session.profile.max_bitmap_height_px} rasterrijen. Nog ~${cm(Math.max(0,target-mm))} over. Lengte is een schatting.`:`${state.session.profile.max_bitmap_height_px} rasterrijen beschikbaar. Lengte is een schatting; nog niet fysiek gekalibreerd.`;
-  $('#preview-error').textContent=state.previewError||(state.rendering?'Afdrukvoorbeeld bijwerken…':'');
-  const friend=state.friends.find(f=>f.id===state.recipient&&f.relationship==='accepted'&&f.has_printer);
-  $('#send-message').disabled=!ready||state.rendering||!friend||!!state.previewError;
-}
-function queuePreview(){
-  clearTimeout(previewTimer);state.previewError='';state.rendering=true;paintPreview();
-  previewTimer=setTimeout(async()=>{
-    const revision=state.revision;
-    if(!state.blocks.some(b=>b.type==='image'||b.text?.trim())){state.render=null;state.rendering=false;paintPreview();return;}
-    try{const render=await api('/api/renders',{blocks:structuredClone(state.blocks)});if(revision===state.revision){state.render=render;state.renderRevision=revision;state.previewError='';}}
-    catch(e){if(revision===state.revision){state.previewError=e.message;state.render=null;}}
-    finally{if(revision===state.revision){state.rendering=false;paintPreview();}}
-  },950);
-}
-function changed(repaint=false){state.revision++;state.render=null;if(repaint&&$('#editor-blocks'))$('#editor-blocks').innerHTML=state.blocks.map(editorBlock).join('');queuePreview();}
-async function confirmAction(title,copy){const dialog=$('#confirm-dialog');$('#confirm-title').textContent=title;$('#confirm-copy').textContent=copy;dialog.returnValue='cancel';dialog.showModal();return new Promise(resolve=>dialog.addEventListener('close',()=>resolve(dialog.returnValue==='ok'),{once:true}));}
-async function fileData(file){
-  if(!file)throw new Error('Kies een bestand.');
-  if(file.size>16*1024*1024)throw new Error('Kies een afbeelding van maximaal 16 MB.');
-  if(!['image/png','image/jpeg','image/webp'].includes(file.type))throw new Error('Gebruik PNG, JPEG of WebP.');
-  const image=await createImageBitmap(file),scale=Math.min(1,1600/Math.max(image.width,image.height));
-  const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));
-  const context=canvas.getContext('2d');context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);image.close();
-  for(const quality of [0.85,0.7,0.55,0.4]){const data=canvas.toDataURL('image/jpeg',quality);if(data.length<1200000)return data;}
-  throw new Error('Deze afbeelding blijft te groot. Kies een kleinere foto.');
-}
-async function refresh(){
-  if(state.refreshing||!state.session?.user||document.hidden)return;
-  state.refreshing=true;
-  try{
-    const old=JSON.stringify({friends:state.friends,devices:state.devices,dispatch:state.dispatch,sims:state.sims});await loadData();
-    if(old!==JSON.stringify({friends:state.friends,devices:state.devices,dispatch:state.dispatch,sims:state.sims})){
-      if($('#devices-content'))$('#devices-content').innerHTML=deviceCards();
-      if($('#friends-content'))$('#friends-content').innerHTML=friendsContent();
-      if($('#search-results'))$('#search-results').innerHTML=state.users.map(contactCard).join('')||'<p class="empty">Geen adressen gevonden.</p>';
-      if($('#dispatch-content'))$('#dispatch-content').innerHTML=dispatchContent();
-      if($('#sim-content')){
-        const scrolls=[...document.querySelectorAll('.sim-output')].map(e=>e.scrollTop);
-        const details=[...document.querySelectorAll('.sim-card details')].map(e=>e.open);
-        $('#sim-content').innerHTML=simCards();document.querySelectorAll('.sim-output').forEach((e,i)=>e.scrollTop=scrolls[i]||0);document.querySelectorAll('.sim-card details').forEach((e,i)=>e.open=details[i]||false);
-      }
-      if($('#recipient')){
-        const accepted=state.friends.filter(f=>f.relationship==='accepted');
-        $('#recipient').innerHTML='<option value="">Kies een vriend</option>'+accepted.map(f=>`<option value="${f.id}" ${state.recipient===f.id?'selected':''} ${!f.has_printer?'disabled':''}>${esc(f.display_name)} (@${esc(f.username)})${!f.has_printer?' — nog geen printer':''}</option>`).join('');paintPreview();
-      }
-    }
-  }catch{ /* Keep the editable desk intact during a transient connection failure. */ }
-  finally{state.refreshing=false;}
+const badge = ([cls, label]) => `<span class="badge ${cls}">${esc(label)}</span>`;
+
+// ---------- routing ----------
+const ALIASES = {'/printing-room':'/send', '/dispatch':'/sent', '/press':'/printer', '/claim':'/printer'};
+const route = (path = location.pathname) => path.startsWith('/admin') ? '/admin' : ALIASES[path] || path;
+const TITLES = {'/':'POSTFAX — The internet, on paper.', '/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax'};
+
+function avatar(user, large = false) {
+  return user.avatar
+    ? `<img class="avatar ${large ? 'large' : ''}" src="${esc(user.avatar)}" alt="">`
+    : `<span class="avatar ${large ? 'large' : ''}" aria-hidden="true">${esc((user.display_name || user.username || '?')[0].toUpperCase())}</span>`;
 }
 
-document.addEventListener('click',async event=>{
-  const link=event.target.closest('a[data-route]');
-  if(link&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey){event.preventDefault();try{await go(link.href);}catch(e){toast(e.message);}return;}
-  const button=event.target.closest('[data-action]');if(!button||button.disabled)return;
-  const action=button.dataset.action,index=Number(button.dataset.index);button.disabled=true;
-  try{
-    if(action==='menu'){
-      const open=$('.masthead').classList.toggle('menu-open');button.setAttribute('aria-expanded',String(open));
-    }else if(action==='auth-tab'){state.authMode=button.dataset.mode;paint();}
-    else if(action==='logout'){
-      if(state.blocks.some(b=>b.text?.trim()||b.type==='image')&&!(await confirmAction('Uitloggen?','Je niet-verstuurde compositie wordt verwijderd.')))return;
-      await api('/api/auth/logout',{});state.session=await api('/api/session');state.friends=[];state.devices=[];state.dispatch=[];state.blocks=[{type:'text',text:'',size:24,align:'left',font:'sans'}];state.render=null;state.sims=[];await go('/');
-    }else if(action==='friend'){
-      const kind=button.dataset.kind;
-      if(['remove','block'].includes(kind)&&!(await confirmAction(kind==='block'?'Contact blokkeren?':'Vriendschap verwijderen?',kind==='block'?'Dit stopt nieuwe post en gooit nog niet verstuurde post van dit contact weg. Een opdracht die de printer al ontvangen heeft kan niet worden ingetrokken.':'Jullie kunnen elkaar geen nieuwe post meer sturen. Er worden geen nieuwe opdrachten van deze vriendschap vrijgegeven.')))return;
-      await api(`/api/friends/${button.dataset.id}/${kind}`,{});await loadData();paint();toast(({request:'Vriendschapsverzoek verstuurd.',accept:'Een nieuw adres in je boek.',decline:'Verzoek afgewezen.',cancel:'Verzoek ingetrokken.',remove:'Vriendschap verwijderd.',block:'Contact geblokkeerd.',unblock:'Blokkade opgeheven.'})[kind]);
-    }else if(action==='add-text'){
-      if(state.blocks.length>=16)throw new Error('Maximaal 16 blokken per bericht.');state.blocks.push({type:'text',text:'',size:24,align:'left',font:'sans'});changed(true);
-    }else if(action==='block-remove'){state.blocks.splice(index,1);changed(true);}
-    else if(action==='block-up'||action==='block-down'){
-      const next=index+(action==='block-up'?-1:1);[state.blocks[index],state.blocks[next]]=[state.blocks[next],state.blocks[index]];changed(true);
-    }else if(action==='crop'){
-      const b=state.blocks[index],mode=button.dataset.crop;b.cropMode=mode;
-      if(mode==='full')delete b.crop;
-      else{const image=new Image();image.src=b.data;await image.decode();const aspect=mode==='square'?1:1.6,ratio=image.naturalWidth/image.naturalHeight;
-        b.crop=ratio>aspect?{x:(1-aspect/ratio)/2,y:0,width:aspect/ratio,height:1}:{x:0,y:(1-ratio/aspect)/2,width:1,height:ratio/aspect};}
-      changed(true);
-    }else if(action==='send'){
-      if(!state.render||state.renderRevision!==state.revision||state.rendering)throw new Error('Wacht op het actuele afdrukvoorbeeld.');
-      const friend=state.friends.find(f=>f.id===state.recipient);if(!friend)throw new Error('Kies een vriend.');
-      const result=await api('/api/messages',{recipient_id:state.recipient,render_id:state.render.id});
-      state.lastSent={...result,recipient:friend.username,at:Date.now()};state.blocks=[{type:'text',text:'',size:24,align:'left',font:'sans'}];state.render=null;state.revision++;paint();
-    }else if(action==='new-message'){state.lastSent=null;paint();}
-    else if(action==='device'){
-      const kind=button.dataset.kind;let confirm=false;
-      if(['open_portal','reboot','reset_credentials','remove'].includes(kind)){
-        confirm=await confirmAction(({open_portal:'Hotspot openen?',reboot:'Printer herstarten?',reset_credentials:'Nieuwe MQTT-sleutel toelaten?',remove:'Printer ontkoppelen?'})[kind],({open_portal:'Dit opent de bestaande lokale configuratieportal. Knopdrukken printen daar een instelbon in plaats van persoonlijke post.',reboot:'Je printer gaat tijdelijk offline. Wachtende post blijft op de server.',reset_credentials:'Alleen gebruiken na een bewuste factory reset van je eigen printer. De volgende nieuwe sleutel wordt gedurende 10 minuten geaccepteerd. Het eigendom blijft bij jou.',remove:'Rond alle wachtende en onzekere prints eerst af. Daarna wordt deze printer vrijgegeven en is een nieuwe fysieke claimbon nodig.'})[kind]);
-        if(!confirm)return;
-      }
-      await api(`/api/devices/${button.dataset.id}/action`,{action:kind,confirm});await refresh();toast(kind==='identify'?'De led knippert straks drie keer wit.':'Printeractie geregistreerd.');
-    }else if(action==='resolve'){
-      const kind=button.dataset.kind;
-      const confirmed=await confirmAction(({retry:'Post opnieuw beschikbaar maken?',discard:'Post weggooien?',printed:'Fysieke afdruk gecontroleerd?'})[kind],({retry:'Controleer eerst het papier. Bij een onderbroken of onzekere print kan een deel of de hele brief al zijn afgedrukt. Een nieuwe fysieke knopdruk kan dubbele uitvoer veroorzaken. Na deze keuze blijft de post wachten op die nieuwe druk.',discard:'De nog niet geprinte inhoud wordt verwijderd. Dit kun je niet ongedaan maken.',printed:'Kies dit alleen als je de fysieke uitvoer hebt gecontroleerd. De inhoud wordt verwijderd. De afzender krijgt hiermee geen verzonnen device-bevestiging.'})[kind]);
-      if(!confirmed)return;await api(`/api/messages/${button.dataset.id}/resolve`,{action:kind,accept_risk:true});await refresh();toast('Herstelkeuze opgeslagen.');
-    }else if(action==='sim-control'){
-      await api(`/api/dev/sim/${button.dataset.id}/control`,{action:button.dataset.kind});await refresh();
-    }
-  }catch(e){toast(e.message);}
-  finally{if(button.isConnected&&button.id!=='send-message')button.disabled=false;else if(button.id==='send-message')paintPreview();}
-});
-document.addEventListener('input',event=>{
-  const element=event.target;
-  if(element.dataset.block!==undefined){const block=state.blocks[Number(element.dataset.block)];block[element.dataset.prop]=element.type==='range'?Number(element.value):element.value;const output=element.parentElement.querySelector('output');if(output)output.textContent=element.value;changed();}
-  if(element.id==='user-search'){
-    state.search=element.value;clearTimeout(searchTimer);searchTimer=setTimeout(async()=>{try{state.users=await api('/api/users?q='+encodeURIComponent(state.search));if($('#search-results'))$('#search-results').innerHTML=state.users.length?state.users.map(contactCard).join(''):'<p class="empty">Geen adressen gevonden.</p>';}catch(e){toast(e.message);}},350);
+function shell() {
+  const user = state.session?.user, current = route();
+  const incoming = state.friends.filter(f => f.relationship === 'pending' && f.requester !== user?.id).length;
+  const waiting = state.devices.reduce((n, d) => n + d.queue.length, 0);
+  const nav = user ? [['/send','Stuur','send'], ['/friends','Vrienden','friends', incoming], ['/sent','Verzonden','sent'], ['/printer','Printer','printer', waiting || (state.devices.length ? 0 : '!')], ...(state.session.admin ? [['/admin','Beheer','admin']] : [])] : [];
+  const link = ([href, label, icon, count], cls) => `<a href="${href}" data-route class="${cls}" ${current === href ? 'aria-current="page"' : ''}>${cls === 'tab' ? icons[icon] : ''}<span>${label}</span>${count ? `<span class="count">${esc(count)}</span>` : ''}</a>`;
+  $('#site-header').innerHTML = `<div class="masthead">
+    <a href="/" data-route class="brand" aria-label="PostFax">POSTFAX<small>THE INTERNET, ON PAPER.</small></a>
+    <nav class="main-nav" aria-label="Hoofdnavigatie">${nav.map(n => link(n, 'nav')).join('')}</nav>
+    ${user ? `<a href="/account" data-route class="account-link" aria-label="Account">${avatar(user)}<span class="account-name">@${esc(user.username)}</span></a>` : '<a href="/account" data-route class="button small">Inloggen</a>'}
+  </div>`;
+  $('#tabbar').innerHTML = user ? nav.map(n => link(n, 'tab')).join('') : '';
+  document.body.classList.toggle('has-tabbar', !!user);
+  $('#site-footer').innerHTML = `<a href="/" data-route class="brand">POSTFAX</a><p>Make friends. Send paper.<br>Geen feed. Geen likes. Gewoon post.</p>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}`;
+}
+const pageTop = (kicker, title, copy) => `<div class="page-top"><div><span class="eyebrow">${kicker}</span><h1>${title}</h1></div>${copy ? `<p>${copy}</p>` : ''}</div>`;
+
+// ---------- pages ----------
+function frontPage() {
+  return `<section class="front-hero"><div class="hero-inner"><div><div class="hero-kicker">EEN KLEIN NETWERK VOOR ECHTE POST</div><h1>MAKE<br>FRIENDS.<br><span class="cutout">SEND PAPER.</span></h1><p class="hero-copy">Een foto. Een lief briefje. Een bijzonder slecht gedicht. Van jouw scherm naar de printer van een vriend.</p><div class="actions"><a class="button yellow" href="/account" data-route>Doe mee</a><a href="#how-it-works" class="small-copy">Hoe werkt dat?</a></div></div><div class="hero-art" role="img" aria-label="Een groene PostFax-printer met een papieren brief"><div class="art-postmark">SPECIAL<br>DELIVERY<br>✳ POSTFAX ✳</div><div class="art-note">Zomaar.<br>Omdat ik aan<br>je dacht. ♡</div><div class="art-paper"><div class="paper-head">DEAR<br>HUMAN,</div><p>De wereld kan wel<br>wat goede post<br>gebruiken.</p><div class="paper-flower">✳ &nbsp; ♡ &nbsp; ✳</div></div><div class="printer-illustration"><div class="printer-top"></div><div class="printer-face">POSTFAX<div class="printer-led"></div><div class="printer-button"></div></div></div><div class="art-stamp">58 MM<br>OF HUMAN<br>CONNECTION</div><div class="art-caption">You've got actual mail.</div></div></div></section><div class="ticker">LESS SCROLLING. &nbsp;✳&nbsp; MORE CORRESPONDENCE. &nbsp;✳&nbsp; NO FEED. JUST PAPER.</div><section class="intro-grid" id="how-it-works"><div><span class="eyebrow">VAN DIGITAAL NAAR IETS ECHTS</span><h2>De beste<br>berichten<br>hebben randen.</h2><p class="editorial-copy">Niet alles hoeft op een scherm te blijven. PostFax maakt van een klein digitaal gebaar iets dat je kunt vasthouden.</p></div><div class="steps"><article class="step"><div class="step-symbol">✳</div><div><h3>Maak een vriend.</h3><p>Koppel je printer, zoek elkaar op en accepteer het vriendschapsverzoek.</p></div></article><article class="step"><div class="step-symbol">✎</div><div><h3>Maak iets persoonlijks.</h3><p>Schrijf, plak foto's en stickers en teken direct op het papier. Wat je ziet, wordt geprint.</p></div></article><article class="step"><div class="step-symbol">●</div><div><h3>Laat het even wachten.</h3><p>De led van je vriend wordt groen. Eén druk op de knop en je post rolt eruit.</p></div></article></div></section>`;
+}
+
+function authPage() {
+  const params = new URLSearchParams(location.search), invite = params.get('invite') || '';
+  if (invite && !state.authTouched) state.authMode = 'register';
+  const register = state.authMode === 'register', claiming = location.pathname === '/claim';
+  return `<div class="page"><div class="auth-grid"><div class="auth-intro"><span class="eyebrow">${claiming ? 'BIJNA GEKOPPELD' : 'JE EIGEN ADRES OP HET INTERNET'}</span><h1>HELLO,<br>HUMAN.</h1><p>${claiming ? 'Log in of maak een account. Daarna koppelen we je printer meteen.' : 'Maak een account, koppel je printer en stuur iets dat niet weg te swipen is.'}</p></div>
+  <div class="panel"><div class="auth-tabs" role="tablist"><button data-action="auth-tab" data-mode="login" class="${!register ? 'active' : ''}">Inloggen</button><button data-action="auth-tab" data-mode="register" class="${register ? 'active' : ''}">Nieuw hier</button></div>
+  <form data-form="auth">
+    ${register ? '<label class="field"><span>Jouw naam</span><input name="display_name" required maxlength="48" autocomplete="name" placeholder="Hoe mogen vrienden je noemen?"></label>' : ''}
+    <label class="field"><span>Gebruikersnaam</span><input name="username" required minlength="3" maxlength="24" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="bijvoorbeeld laurens">${register ? '<div class="form-help">3–24 letters, cijfers of _.</div>' : ''}</label>
+    <label class="field"><span>Wachtwoord</span><input type="password" name="password" required minlength="${register ? 8 : 1}" maxlength="128" autocomplete="${register ? 'new-password' : 'current-password'}">${register ? '<div class="form-help">Minimaal 8 tekens.</div>' : ''}</label>
+    ${register && state.session.invite_required ? `<label class="field"><span>Uitnodigingscode</span><input name="invite_code" required autocomplete="off" autocapitalize="characters" value="${esc(invite)}" placeholder="Van je vriend"></label>` : ''}
+    <button class="button red wide" type="submit">${register ? 'Maak mijn account' : 'Inloggen'}</button>
+    <p class="form-error" id="auth-error" role="alert"></p>
+  </form></div></div></div>`;
+}
+
+function sendPage() { return `<div class="send-page" id="composer-root">${composer.skeleton()}</div>`; }
+
+function contactCard(user) {
+  const relation = user.relationship, me = state.session.user.id;
+  let buttons = '';
+  if (relation === 'accepted') buttons = `<a href="/send?to=${user.id}" data-route class="button small red">Stuur post</a>`;
+  else if (relation === 'pending' && user.requester === me) buttons = `<span class="badge yellow">Verzoek verstuurd</span><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="cancel">Intrekken</button>`;
+  else if (relation === 'pending') buttons = `<button class="button small blue" data-action="friend" data-id="${user.id}" data-kind="accept">Accepteren</button><button class="button small secondary" data-action="friend" data-id="${user.id}" data-kind="decline">Afwijzen</button>`;
+  else if (relation === 'blocked') buttons = user.blocked_by === me ? `<span class="badge red">Geblokkeerd</span><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="unblock">Deblokkeren</button>` : '<span class="badge">Niet beschikbaar</span>';
+  else buttons = `<button class="button small" data-action="friend" data-id="${user.id}" data-kind="request">Vrienden worden</button>`;
+  const printer = relation === 'accepted' ? (user.has_printer ? `<span class="chip ${user.printer_online ? 'ok' : ''}">${user.printer_online ? 'Printer online' : 'Printer offline'}</span>` : '<span class="chip">Nog geen printer</span>') : '';
+  return `<article class="contact"><div class="contact-header">${avatar(user, true)}<div><h3>${esc(user.display_name)}</h3><div class="username">@${esc(user.username)}</div></div></div>${user.bio ? `<p>${esc(user.bio)}</p>` : ''}${printer ? `<div class="chips">${printer}</div>` : ''}<div class="actions">${buttons}</div>${relation === 'accepted' ? `<details data-key="f-${user.id}"><summary class="small-copy">Meer</summary><div class="actions"><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="remove">Vriend verwijderen</button><button class="link-button" data-action="friend" data-id="${user.id}" data-kind="block">Blokkeren</button></div></details>` : ''}</article>`;
+}
+function friendsContent() {
+  const me = state.session.user.id;
+  const incoming = state.friends.filter(f => f.relationship === 'pending' && f.requester !== me);
+  const friends = state.friends.filter(f => f.relationship === 'accepted');
+  const other = state.friends.filter(f => !['accepted','declined'].includes(f.relationship) && !incoming.includes(f));
+  return `${incoming.length ? `<h2 class="section-title">VRIENDSCHAPSVERZOEK</h2><div class="friends-grid">${incoming.map(contactCard).join('')}</div>` : ''}
+    <h2 class="section-title">VRIENDEN / ${friends.length}</h2><div class="friends-grid">${friends.length ? friends.map(contactCard).join('') : '<div class="empty">Nog niemand. Zoek hieronder je vriend op en stuur een verzoek.</div>'}</div>
+    ${other.length ? `<h2 class="section-title">VERSTUURD & GEBLOKKEERD</h2><div class="friends-grid">${other.map(contactCard).join('')}</div>` : ''}`;
+}
+const searchResults = () => state.users.length ? state.users.map(contactCard).join('') : '<p class="empty">Niemand gevonden.</p>';
+function friendsPage() {
+  return `<div class="page">${pageTop('JE ADRESBOEK', 'VRIENDEN.', 'Geen volgers of likes. Gewoon mensen naar wie je iets wilt sturen.')}<div id="friends-content">${friendsContent()}</div>
+  <h2 class="section-title">IEMAND ZOEKEN</h2><form data-form="search" class="friend-search"><label class="visually-hidden" for="user-search">Zoek</label><input id="user-search" class="search-input" value="${esc(state.search)}" type="search" maxlength="48" placeholder="Naam of @gebruikersnaam" autocapitalize="none"><button class="button" type="submit">Zoek</button></form><div id="search-results" class="friends-grid">${searchResults()}</div></div>`;
+}
+
+function sentList() {
+  if (!state.dispatch.length) return '<div class="empty"><p>Je hebt nog niets verstuurd.</p><a class="button red" href="/send" data-route>Maak iets</a></div>';
+  return `<ul class="sent-list">${state.dispatch.map(m => {
+    const canWithdraw = ['pending','authorized','failed','uncertain'].includes(m.state);
+    return `<li class="sent-item"><div class="sent-main"><strong>Aan ${esc(m.display_name)}</strong>${badge(sentStatus(m))}</div>
+      <div class="small-copy muted">${esc(stamp(m.created_at))} · ~${esc(cm(paperMm(m.height)))}${m.printed_at && m.state === 'printed' ? ` · geprint ${esc(ago(m.printed_at))}` : ''}</div>
+      ${m.error && m.state !== 'printed' && m.state !== 'discarded' ? `<div class="small-copy warn-text">Vorige poging: ${esc(errorText(m.error))} Het staat weer klaar.</div>` : ''}
+      ${canWithdraw ? `<button class="link-button" data-action="withdraw" data-id="${m.id}">Intrekken</button>` : ''}</li>`;
+  }).join('')}</ul>`;
+}
+function sentPage() {
+  return `<div class="page narrow">${pageTop('JOUW POST', 'VERZONDEN.', '“Geprint” betekent dat de printer het heeft afgedrukt. Wat nog wacht, kun je intrekken.')}<div id="sent-list">${sentList()}</div></div>`;
+}
+
+const paperLabel = p => ({ok:'Ja', near_end:'Bijna op', out:'Op', unknown:'Onbekend'})[p] || 'Onbekend';
+function queueItem(m) {
+  const active = ['authorized','dispatched','accepted','printing'].includes(m.state);
+  return `<li class="queue-item"><div><strong>Van ${esc(m.sender_name || m.sender || '?')}</strong><div class="small-copy muted">${esc(ago(m.created_at))} · ~${esc(cm(paperMm(m.height)))}</div>${m.error && !active ? `<div class="small-copy warn-text">${esc(errorText(m.error))}</div>` : ''}</div>
+    <div class="actions">${active ? badge(['blue','Wordt geprint']) : `<button class="button small" data-action="resolve" data-kind="print" data-id="${m.id}">Print nu</button><button class="link-button" data-action="resolve" data-kind="discard" data-id="${m.id}">Weggooien</button>`}</div></li>`;
+}
+function deviceCard(d) {
+  const led = ledInfo(d.desired_led), off = d.online ? '' : 'disabled';
+  const pending = d.queue.filter(m => m.state === 'pending').length;
+  return `<article class="device-card">
+    <div class="device-head"><span class="led-dot big ${esc(led.effect)}" style="--led:${esc(led.color)}" title="${esc(led.label)}"></span>
+      <div><h2>${esc(d.name)}</h2><span class="chip ${d.online ? 'ok' : 'bad'}">${d.online ? 'Online' : 'Offline'} · ${esc(ago(d.state_at))}</span>${d.printer === 'busy' ? ' <span class="chip warn">Bezig</span>' : ''}</div></div>
+    <div class="device-stats"><div><small>POST WACHT</small><strong>${d.queue.length}</strong></div><div><small>PAPIER</small><strong>${paperLabel(d.paper)}</strong></div><div><small>WIFI</small><strong>${d.rssi == null ? '—' : d.rssi > -67 ? 'Goed' : d.rssi > -80 ? 'Matig' : 'Zwak'}</strong></div></div>
+    <label class="switch-row"><span><strong>Automatisch printen</strong><br><span class="small-copy">${d.auto_print ? 'Nieuwe post komt meteen uit de printer.' : 'De led wordt groen en jij drukt op de knop.'}</span></span><input type="checkbox" class="switch" data-action="device-auto" data-id="${d.id}" ${d.auto_print ? 'checked' : ''}></label>
+    ${d.queue.length ? `<h3 class="section-title">WACHTENDE POST</h3><ul class="queue">${d.queue.map(queueItem).join('')}</ul>${pending > 1 ? `<button class="button small red" data-action="device" data-kind="print_all" data-id="${d.id}" ${off}>Print alles (${pending})</button>` : ''}` : '<p class="small-copy muted">Geen post in de wachtrij. Een druk op de knop zonder post doet niets.</p>'}
+    <div class="actions"><button class="button small secondary" data-action="device" data-kind="identify" data-id="${d.id}" ${off}>Laat knipperen</button><button class="button small secondary" data-action="device" data-kind="get_state" data-id="${d.id}" ${off}>Ververs status</button></div>
+    <details data-key="logs-${d.id}"><summary>Logboek</summary>${logList(d.logs, `dl-${d.id}`)}${state.session.admin ? `<a href="/admin/${d.id}" data-route class="link-button">Volledig logboek →</a>` : ''}</details>
+    <details data-key="more-${d.id}"><summary>Instellingen & herstel</summary>
+      <form data-form="rename" data-id="${d.id}" class="inline-form"><label class="field"><span>Naam</span><input name="name" value="${esc(d.name)}" maxlength="32" required></label><button class="button small" type="submit">Opslaan</button></form>
+      <div class="actions">
+        <button class="link-button" data-action="device" data-kind="ping" data-id="${d.id}" ${off}>Verbinding testen</button>
+        <button class="link-button" data-action="device" data-kind="reboot" data-id="${d.id}" ${off}>Herstarten</button>
+        <button class="link-button" data-action="device" data-kind="open_portal" data-id="${d.id}" ${off}>Wifi wijzigen (hotspot)</button>
+        ${d.queue.length ? `<button class="link-button" data-action="device" data-kind="discard_all" data-id="${d.id}">Alle post weggooien</button>` : ''}
+        <button class="link-button danger" data-action="device" data-kind="remove" data-id="${d.id}">Ontkoppelen</button>
+      </div>
+      <p class="small-copy mono muted">${esc(d.id)} · firmware ${esc(d.fw || '?')} · ${esc(d.board || '?')}</p>
+    </details>
+  </article>`;
+}
+const devicesHtml = () => state.devices.map(deviceCard).join('');
+function unclaimedHtml() {
+  if (!state.unclaimed.length) return `<div class="searching"><span class="pulse"></span><p class="small-copy">Nog geen printer gevonden die wacht op koppeling. Staat hij aan met een <strong>wit ademende led</strong>? Dan verschijnt hij hier binnen een minuut.</p></div>`;
+  return `<ul class="found-list">${state.unclaimed.map(d => `<li><div><strong>${esc(d.name)}</strong><div class="small-copy muted mono">${esc(d.id)} · ${esc(ago(d.state_at))}</div></div><button class="button small blue" data-action="adopt" data-id="${d.id}">Dit is mijn printer</button></li>`).join('')}</ul>
+    <p class="form-help">Meerdere printers? Druk op de knop van de jouwe: hij print een bon met zijn code.</p>`;
+}
+function addPrinterHtml(code) {
+  const has = state.devices.length > 0;
+  return `<span class="eyebrow">${has ? 'NOG EEN PRINTER' : 'STAP 2 VAN 2'}</span><h2>${has ? 'PRINTER TOEVOEGEN.' : 'KOPPEL JE PRINTER.'}</h2>
+    <div id="printer-unclaimed">${unclaimedHtml()}</div>
+    <form data-form="claim" class="claim-form"><label class="field"><span>Of typ de code van de bon</span><input name="code" class="code-input" value="${esc(code)}" maxlength="40" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="ABCD EFGH" required></label><button class="button blue" type="submit">Koppelen</button></form>
+    <details data-key="setup" ${has ? '' : 'open'}><summary>${has ? 'Wifi instellen' : 'Stap 1: printer online zetten'}</summary><ol class="setup-steps">
+      <li>Zet de printer aan. Nieuw of ander wifi? Dan opent hij een hotspot <strong>Slip-XXXX</strong> (led blauw). Later opnieuw: houd de knop 5 seconden vast.</li>
+      <li>Verbind je telefoon met die hotspot. Druk één keer op de knop voor een bonnetje met het wachtwoord.</li>
+      <li>Kies in het scherm dat opent je wifi. Vul bij het cloudadres in: <code>${esc(location.origin)}</code> <button class="link-button" data-action="copy" data-text="${esc(location.origin)}">Kopieer</button></li>
+      <li>Na het verbinden ademt de led wit en print hij een koppelbon. Je printer verschijnt dan hierboven.</li>
+    </ol></details>`;
+}
+function printerPage() {
+  const code = new URLSearchParams(location.search).get('code') || '', has = state.devices.length > 0;
+  return `<div class="page narrow">${pageTop('JOUW DRUKPERS', has ? 'PRINTER.' : 'PRINTER KOPPELEN.', has ? '' : 'Zet je printer aan en koppel hem aan je account. Dat duurt een minuut.')}
+    <div id="printer-devices">${devicesHtml()}</div>
+    <section class="panel add-printer ${has ? '' : 'first'}" id="printer-add">${addPrinterHtml(code)}</section></div>`;
+}
+
+function accountPage() {
+  const u = state.session.user;
+  return `<div class="page narrow">${pageTop('JOUW ADRESKAART', `HOI ${esc(u.display_name.split(' ')[0])}.`, '')}
+  <section class="panel"><form data-form="profile"><div class="contact-header">${avatar(u, true)}<strong class="mono">@${esc(u.username)}</strong></div>
+    <label class="field"><span>Naam</span><input name="display_name" value="${esc(u.display_name)}" required maxlength="48" autocomplete="name"></label>
+    <label class="field"><span>Over jou</span><textarea name="bio" maxlength="280">${esc(u.bio)}</textarea></label>
+    <label class="field"><span>Profielfoto</span><input id="avatar-upload" type="file" accept="image/*"><div class="form-help" id="avatar-info">Maximaal 25 MB.</div></label>
+    <label class="check"><input type="checkbox" name="discoverable" ${u.discoverable ? 'checked' : ''}> Anderen mogen mij vinden</label>
+    <button class="button blue" type="submit">Opslaan</button></form></section>
+  <section class="panel mint"><span class="eyebrow">OP JE TELEFOON</span><h2>ALS APP.</h2><p class="small-copy" id="install-copy">${installCopy()}</p>${deferredInstall ? '<button class="button small" data-action="install">Installeer PostFax</button>' : ''}</section>
+  <section class="panel"><span class="eyebrow">WACHTWOORD</span><form data-form="password"><label class="field"><span>Huidig wachtwoord</span><input name="current" type="password" required autocomplete="current-password"></label><label class="field"><span>Nieuw wachtwoord</span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label><button class="button" type="submit">Wijzigen</button></form></section>
+  <button class="button secondary" data-action="logout">Uitloggen</button></div>`;
+}
+let deferredInstall = null;
+const installCopy = () => /iphone|ipad/i.test(navigator.userAgent) ? 'Tik in Safari op Deel en kies "Zet op beginscherm". Dan opent PostFax als een app.' : deferredInstall ? 'Zet PostFax op je beginscherm voor snelle toegang.' : 'Open het browsermenu en kies "Toevoegen aan startscherm" of "App installeren".';
+
+function simulatorPage() {
+  return `<div class="page">${pageTop('LOKAAL TESTEN', 'PROEFPRINTERS.', 'Alleen lokaal beschikbaar. Echte protocolberichten, gesimuleerde hardware.')}<form data-form="sim-create" class="friend-search"><input class="search-input" name="name" maxlength="32" placeholder="Naam, bijv. Keukentafel"><button type="submit" class="button red">+ Proefprinter</button></form><div id="sim-content" class="sim-grid">${simCards()}</div></div>`;
+}
+function simCards() {
+  if (!state.sims.length) return '<div class="empty">Maak een proefprinter en koppel hem via de printerpagina.</div>';
+  return state.sims.map(sim => `<article class="sim-card"><span class="eyebrow">${esc(sim.id)}</span><h2>${esc(sim.name)}</h2><div class="chips"><span class="chip ${sim.online ? 'ok' : 'bad'}">${sim.online ? 'Online' : 'Offline'}</span><span class="chip">Papier: ${esc(sim.paper)}</span></div>
+    <div class="sim-control-panel"><span class="sim-led ${sim.led.effect !== 'off' ? 'on' : ''} ${esc(sim.led.effect)}"></span><div class="actions">${[['short','Klik'],['double','Dubbelklik'],['long','Lang']].map(([k, l]) => `<button class="button small" data-action="sim-control" data-id="${sim.id}" data-kind="${k}">${l}</button>`).join('')}</div></div>
+    <div class="actions">${[[sim.online ? 'offline' : 'online', sim.online ? 'Offline' : 'Online'], [sim.paper === 'out' ? 'paper_ok' : 'paper_out', sim.paper === 'out' ? 'Papier erin' : 'Papier op'], ['reboot','Herstart'], [sim.speed === 'fast' ? 'normal_speed' : 'fast_speed', sim.speed === 'fast' ? 'Normale snelheid' : 'Snel']].map(([k, l]) => `<button class="button small secondary" data-action="sim-control" data-id="${sim.id}" data-kind="${k}">${l}</button>`).join('')}</div>
+    <div class="sim-output">${sim.printed.slice().reverse().map(item => `<div class="sim-paper"><img src="${esc(item.url)}" alt="Proefafdruk" loading="lazy">${item.claim_url ? `<a href="${esc(item.claim_url)}" data-route class="button blue small">Gebruik deze bon</a>` : ''}</div>`).join('') || '<p class="small-copy">Nog niets geprint.</p>'}</div></article>`).join('');
+}
+
+// ---------- data ----------
+async function loadSnapshot() {
+  Object.assign(state, await api('/api/snapshot'));
+}
+async function loadData() {
+  if (!state.session.user) return;
+  const r = route();
+  await loadSnapshot();
+  if (r === '/friends') state.users = await api('/api/users?q=' + encodeURIComponent(state.search));
+  if (r === '/simulator' && state.session.simulator) state.sims = await api('/api/dev/sim');
+  if (r === '/admin' && state.session.admin) await loadAdmin();
+}
+
+let mounted = null;
+function paint() {
+  if (state.session.user && location.pathname === '/') history.replaceState({}, '', '/send' + location.search);
+  if (mounted && mounted !== route()) { composer.unmount(); mounted = null; }
+  shell();
+  const r = route(), user = state.session.user;
+  let html;
+  if (!user) html = location.pathname === '/' ? frontPage() : authPage();
+  else if (r === '/send') html = sendPage();
+  else if (r === '/friends') html = friendsPage();
+  else if (r === '/sent') html = sentPage();
+  else if (r === '/printer') html = printerPage();
+  else if (r === '/account') html = accountPage();
+  else if (r === '/admin' && state.session.admin) html = adminPage();
+  else if (r === '/simulator' && state.session.simulator) html = simulatorPage();
+  else html = '<div class="page"><h1>VERKEERD ADRES.</h1><a href="/" data-route class="button">Naar het begin</a></div>';
+  $('#main').innerHTML = html;
+  document.body.dataset.page = user ? r.slice(1) || 'home' : 'public';
+  document.title = TITLES[r] || 'PostFax';
+  if (user && r === '/send') { composer.mount($('#composer-root'), composerContext); mounted = '/send'; }
+  if (user && r === '/printer') autoClaim();
+}
+const composerContext = {
+  state,
+  recipients() {
+    const list = state.friends.filter(f => f.relationship === 'accepted').map(f => ({id:f.id, name:f.display_name, username:f.username, avatar:f.avatar, ready:f.has_printer, online:f.printer_online}));
+    if (state.devices.length) list.push({id:state.session.user.id, name:'Mijzelf', username:state.session.user.username, avatar:state.session.user.avatar, ready:true, online:state.devices.some(d => d.online), self:true});
+    return list;
+  },
+  async sent() { await loadSnapshot(); shell(); },
+  go,
+};
+
+async function go(url, replace = false) {
+  const target = new URL(url, location.origin);
+  if (target.origin !== location.origin) { location.href = url; return; }
+  history[replace ? 'replaceState' : 'pushState']({}, '', target.pathname + target.search + target.hash);
+  const token = ++go.token;
+  await loadData();
+  if (token !== go.token) return;
+  paint();
+  window.scrollTo({top:0});
+}
+go.token = 0;
+
+async function autoClaim() {
+  const code = new URLSearchParams(location.search).get('code');
+  if (!code || state.claimTried) return;
+  state.claimTried = true;
+  try { await claim(code); } catch (e) { toast(e.message, 'error'); }
+}
+async function claim(code) {
+  const result = await api('/api/devices/claim', {code});
+  history.replaceState({}, '', '/printer');
+  await loadSnapshot(); paint();
+  toast(result?.already ? 'Deze printer is al van jou.' : 'Gekoppeld! Je printer is nu van jou.');
+}
+
+// Keep the visible page fresh without wiping what the user is typing.
+let ticks = 0;
+async function tick() {
+  if (document.hidden || !state.session?.user) return;
+  ticks++;
+  const r = route();
+  try {
+    if (r === '/admin') { await refreshAdmin(); if (ticks % 6) return; }
+    const due = ['/printer','/sent'].includes(r) ? ticks % 2 === 0 : ticks % 6 === 0;
+    if (!due) return;
+    await loadSnapshot();
+    if (r === '/simulator' && state.session.simulator) { state.sims = await api('/api/dev/sim'); patch('#sim-content', simCards()); }
+    shell();
+    patch('#printer-devices', devicesHtml());
+    patch('#printer-unclaimed', unclaimedHtml());
+    patch('#sent-list', sentList());
+    patch('#friends-content', friendsContent());
+    if (r === '/send') composer.refreshRecipients();
+  } catch { /* transient; try again next tick */ }
+}
+
+// ---------- actions ----------
+const DEVICE_CONFIRM = {
+  open_portal: ['Wifi wijzigen?', 'De printer opent zijn hotspot Slip-XXXX. Verbind daarmee om een ander wifi-netwerk te kiezen. Tot dan print hij niets.'],
+  reboot: ['Printer herstarten?', 'Hij is ongeveer 20 seconden offline. Je post blijft bewaard.'],
+  remove: ['Printer ontkoppelen?', 'Wachtende post wordt weggegooid. Daarna kan iedereen hem opnieuw koppelen.'],
+  discard_all: ['Alle post weggooien?', 'De wachtende post wordt niet meer geprint. Dit kun je niet terugdraaien.'],
+};
+const DEVICE_DONE = {identify:'Kijk naar je printer: de led knippert.', get_state:'Status opgevraagd.', ping:'Ping verstuurd.', reboot:'Herstart verstuurd.', open_portal:'Hotspot gaat open.', remove:'Printer ontkoppeld.', discard_all:'Post weggegooid.', print_all:'Daar komt je post.'};
+const actions = {
+  ...adminActions,
+  'auth-tab': async b => { state.authMode = b.dataset.mode; state.authTouched = true; paint(); },
+  copy: async b => copyText(b.dataset.text),
+  install: async () => { if (!deferredInstall) return; deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; paint(); },
+  logout: async () => {
+    await api('/api/auth/logout', {});
+    composer.clearDraft();
+    state.session = await api('/api/session'); setCsrf(state.session.csrf);
+    Object.assign(state, {friends:[], devices:[], dispatch:[], unclaimed:[], users:[]});
+    await go('/');
+  },
+  friend: async b => {
+    const kind = b.dataset.kind;
+    if (['remove','block'].includes(kind) && !(await confirmAction(kind === 'block' ? 'Blokkeren?' : 'Vriend verwijderen?', kind === 'block' ? 'Jullie kunnen elkaar geen post meer sturen. Wachtende post van deze persoon wordt weggegooid.' : 'Jullie kunnen elkaar geen post meer sturen.'))) return;
+    await api(`/api/friends/${b.dataset.id}/${kind}`, {});
+    await loadData(); paint();
+    toast({request:'Verzoek verstuurd.', accept:'Jullie zijn nu vrienden!', decline:'Afgewezen.', cancel:'Ingetrokken.', remove:'Verwijderd.', block:'Geblokkeerd.', unblock:'Blokkade opgeheven.'}[kind]);
+  },
+  adopt: async b => {
+    await api(`/api/devices/${b.dataset.id}/adopt`, {});
+    await loadSnapshot(); paint();
+    toast('Gekoppeld! Je printer is nu van jou.');
+  },
+  device: async b => {
+    const kind = b.dataset.kind;
+    const needsConfirm = DEVICE_CONFIRM[kind];
+    if (needsConfirm && !(await confirmAction(...needsConfirm))) return;
+    await api(`/api/devices/${b.dataset.id}/action`, {action:kind, confirm:!!needsConfirm});
+    await loadSnapshot(); patch('#printer-devices', devicesHtml()); shell();
+    if (kind === 'remove') paint();
+    toast(DEVICE_DONE[kind] || 'Gedaan.');
+  },
+  'device-auto': async b => {
+    await api(`/api/devices/${b.dataset.id}/action`, {action:'auto_print', enabled:b.checked});
+    await loadSnapshot(); patch('#printer-devices', devicesHtml());
+    toast(b.checked ? 'Automatisch printen staat aan.' : 'Automatisch printen staat uit: jij drukt op de knop.');
+  },
+  resolve: async b => {
+    const kind = b.dataset.kind;
+    if (kind === 'discard' && !(await confirmAction('Weggooien?', 'Deze post wordt niet meer geprint.', 'Weggooien'))) return;
+    await api(`/api/messages/${b.dataset.id}/resolve`, {action:kind, accept_risk:true});
+    await loadSnapshot(); patch('#printer-devices', devicesHtml()); shell();
+    toast(kind === 'print' ? 'Daar komt het.' : 'Weggegooid.');
+  },
+  withdraw: async b => {
+    if (!(await confirmAction('Intrekken?', 'Je post wordt niet meer geprint en de inhoud wordt gewist.', 'Intrekken'))) return;
+    await api(`/api/messages/${b.dataset.id}/withdraw`, {});
+    await loadSnapshot(); patch('#sent-list', sentList());
+    toast('Ingetrokken.');
+  },
+  'sim-control': async b => {
+    await api(`/api/dev/sim/${b.dataset.id}/control`, {action:b.dataset.kind});
+    state.sims = await api('/api/dev/sim'); patch('#sim-content', simCards());
+  },
+};
+
+const forms = {
+  ...adminForms,
+  auth: async data => {
+    const result = await api(`/api/auth/${state.authMode}`, data);
+    setCsrf(result.csrf);
+    state.session = await api('/api/session'); setCsrf(state.session.csrf);
+    localStorage.setItem('postfax.known', '1');
+    await loadSnapshot();
+    if (location.pathname === '/claim') await go(location.pathname + location.search, true);
+    else await go(state.devices.length ? '/send' : '/printer', true);
+    toast(`Welkom, ${state.session.user.display_name}.`);
+  },
+  claim: async data => claim(data.code),
+  search: async () => {
+    state.search = $('#user-search').value;
+    state.users = await api('/api/users?q=' + encodeURIComponent(state.search));
+    patch('#search-results', searchResults());
+  },
+  rename: async (data, form) => {
+    await api(`/api/devices/${form.dataset.id}/action`, {action:'rename', name:data.name});
+    await loadSnapshot(); patch('#printer-devices', devicesHtml());
+    toast('Naam opgeslagen.');
+  },
+  profile: async (data, form) => {
+    const updated = await api('/api/me', {display_name:data.display_name, bio:data.bio, discoverable:form.elements.discoverable.checked, ...(state.avatar ? {avatar:state.avatar} : {})}, 'PATCH');
+    state.session.user = updated; state.avatar = undefined; paint();
+    toast('Opgeslagen.');
+  },
+  password: async (data, form) => {
+    await api('/api/me/password', data); form.reset();
+    toast('Nieuw wachtwoord opgeslagen.');
+  },
+  'sim-create': async data => {
+    await api('/api/dev/sim', {name:data.name || 'Proefprinter'});
+    state.sims = await api('/api/dev/sim'); paint();
+  },
+};
+
+document.addEventListener('click', async event => {
+  const link = event.target.closest('a[data-route]');
+  if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.button === 0) {
+    event.preventDefault();
+    try { await go(link.href); } catch (e) { toast(e.message, 'error'); }
+    return;
   }
+  const button = event.target.closest('[data-action]');
+  if (!button || button.disabled) return;
+  const handler = actions[button.dataset.action];
+  if (!handler) return;
+  const isToggle = button.type === 'checkbox';
+  button.disabled = true;
+  try { await handler(button, event); }
+  catch (e) { toast(e.message, 'error'); if (isToggle) button.checked = !button.checked; }
+  finally { if (button.isConnected) button.disabled = false; }
 });
-document.addEventListener('change',async event=>{
-  const element=event.target;
-  try{
-    if(element.id==='recipient'){state.recipient=element.value;paintPreview();}
-    if(element.tagName==='SELECT'&&element.dataset.block!==undefined){state.blocks[Number(element.dataset.block)][element.dataset.prop]=element.dataset.prop==='size'?Number(element.value):element.value;changed();}
-    if(element.id==='image-upload'){
-      if(state.blocks.length>=16)throw new Error('Maximaal 16 blokken per bericht.');
-      const data=await fileData(element.files[0]);state.blocks.push({type:'image',data,height:420,brightness:15,contrast:1.1});changed(true);element.value='';
-    }
-    if(element.id==='avatar-upload'){state.avatar=await fileData(element.files[0]);$('#avatar-info').textContent='Nieuwe profielfoto gekozen. Bewaar je adreskaart om hem op te slaan.';}
-  }catch(e){toast(e.message);}
+document.addEventListener('input', event => {
+  if (event.target.id !== 'user-search') return;
+  state.search = event.target.value;
+  clearTimeout(state.searchTimer);
+  state.searchTimer = setTimeout(async () => {
+    try { state.users = await api('/api/users?q=' + encodeURIComponent(state.search)); patch('#search-results', searchResults()); } catch {}
+  }, 300);
 });
-document.addEventListener('submit',async event=>{
-  const form=event.target;if(form.closest('dialog'))return;event.preventDefault();
-  const button=form.querySelector('button[type=submit]');if(button?.disabled)return;if(button)button.disabled=true;
-  try{
-    const data=Object.fromEntries(new FormData(form));
-    if(form.id==='auth-form'){
-      const result=await api(`/api/auth/${state.authMode}`,data);state.session={...state.session,...result};state.session=await api('/api/session');
-      await go(location.pathname==='/claim'?location.href:'/press',true);toast('Welkom in de postkamer.');
-    }else if(form.id==='claim-form'){
-      await api('/api/devices/claim',{code:data.code});await loadData();await go('/press',true);toast('Jouw drukpers is gekoppeld.');
-    }else if(form.id==='search-form'){
-      state.search=$('#user-search').value;state.users=await api('/api/users?q='+encodeURIComponent(state.search));$('#search-results').innerHTML=state.users.map(contactCard).join('')||'<p class="empty">Geen adressen gevonden.</p>';
-    }else if(form.id==='profile-form'){
-      const updated=await api('/api/me',{display_name:data.display_name,bio:data.bio,discoverable:form.elements.discoverable.checked,...(state.avatar?{avatar:state.avatar}:{})},'PATCH');state.session.user=updated;state.avatar=undefined;paint();toast('Je adreskaart is bijgewerkt.');
-    }else if(form.id==='password-form'){
-      await api('/api/me/password',data);form.reset();toast('Nieuw wachtwoord opgeslagen. Andere sessies zijn uitgelogd.');
-    }else if(form.id==='sim-create'){
-      await api('/api/dev/sim',{name:data.name||'Papieren proefprinter'});await loadData();paint();toast('Proefprinter verbonden. De claimbon komt zo uit de printer.');
-    }else if(form.id==='release-form'){
-      const file=form.elements.binary.files[0];if(!file||file.size>8*1024*1024)throw new Error('Gebruik een ESP .bin-bestand van maximaal 8 MB.');
-      const raw=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<raw.length;i+=32768)binary+=String.fromCharCode(...raw.subarray(i,i+32768));
-      await api('/api/admin/releases',{board:data.board,version:data.version,binary:btoa(binary)});await loadData();paint();toast('Firmware-release opgeslagen; nog niet verstuurd.');
-    }else if(form.id==='ota-form'){
-      if(!(await confirmAction('Firmware installeren?','Dit is een expliciete firmwarewijziging. Controleer board, versie, trust anchor en build. Tijdens de update gaat de printer offline.')) )return;
-      await api('/api/admin/ota',{...data,confirm:true});await loadData();paint();toast('OTA-opdracht geregistreerd.');
-    }else if(form.id==='config-form'){
-      const settings=JSON.parse(data.settings);
-      if(!(await confirmAction('Expertinstellingen wijzigen?','Baudrate moet overeenkomen met de fysieke printer. Warmte en pininstellingen kunnen de werking beïnvloeden.')) )return;
-      await api(`/api/admin/devices/${data.device_id}/config`,{...settings,confirm:true});toast('Expertinstellingen geregistreerd.');
-    }else if(form.id==='calibration-form'){
-      if(!(await confirmAction('Diagnostische bon printen?',`Dit print direct de vaste ${data.height}-rijen-testbon op de geselecteerde printer. De maximale bon verbruikt ongeveer een halve meter papier. Bevestig dat de printer klaarstaat.`)))return;
-      await api(`/api/admin/devices/${data.device_id}/test-print`,{height:Number(data.height),confirm:true});toast('Diagnostische print geregistreerd. Meet straks de totale papierlengte.');
-    }
-  }catch(e){if($('#auth-error')&&form.id==='auth-form')$('#auth-error').textContent=e.message;else toast(e.message);}
-  finally{if(button?.isConnected)button.disabled=false;}
+document.addEventListener('change', async event => {
+  const el = event.target;
+  try {
+    if (el.dataset.actionChange) await adminChanges[el.dataset.actionChange]?.(el);
+    if (el.id === 'avatar-upload') { state.avatar = await imageFile(el.files[0], 400); $('#avatar-info').textContent = 'Nieuwe foto gekozen. Klik op Opslaan.'; }
+  } catch (e) { toast(e.message, 'error'); }
 });
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
-window.addEventListener('popstate',async()=>{try{await loadData();paint();}catch(e){toast(e.message);}});
-window.addEventListener('beforeunload',event=>{if(location.pathname==='/printing-room'&&state.blocks.some(b=>b.text?.trim()||b.type==='image')){event.preventDefault();event.returnValue='';}});
-try{
-  state.session=await api('/api/session');state.recipient=new URLSearchParams(location.search).get('to')||'';await loadData();paint();setInterval(refresh,30000);
-}catch(e){$('#main').innerHTML=`<div class="page"><h1>DE PERS HAPERT.</h1><p>${esc(e.message)}</p><p>Controleer of de PostFax-service draait en vernieuw de pagina.</p></div>`;}
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.closest('dialog') || form.closest('#composer-root')) return;
+  event.preventDefault();
+  const handler = forms[form.dataset.form];
+  if (!handler) return;
+  const button = form.querySelector('button[type=submit]');
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  try { await handler(Object.fromEntries(new FormData(form)), form); }
+  catch (e) { if (form.dataset.form === 'auth') $('#auth-error').textContent = e.message; else toast(e.message, 'error'); }
+  finally { if (button?.isConnected) button.disabled = false; }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { ticks = -1; tick(); } });
+window.addEventListener('popstate', async () => { try { await loadData(); paint(); } catch (e) { toast(e.message, 'error'); } });
+window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); deferredInstall = event; });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+try {
+  state.session = await api('/api/session');
+  setCsrf(state.session.csrf);
+  await loadData();
+  paint();
+  setInterval(tick, 5000);
+} catch (e) {
+  $('#main').innerHTML = `<div class="page"><h1>DE PERS HAPERT.</h1><p>${esc(e.message)}</p><a class="button" href="${esc(location.href)}">Opnieuw</a></div>`;
+}

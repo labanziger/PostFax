@@ -34,3 +34,22 @@ test('Compositie met foto en tekst, crop en dithering',async()=>{
   await assert.rejects(()=>renderComposition([{type:'text',text:'Te lang\n'.repeat(1000)}],'test'),/te lang/);
   await assert.rejects(()=>renderComposition([{type:'image',data:'data:image/svg+xml;base64,AAAA'}],'test'),/PNG/);
 });
+test('Browser en server delen dezelfde rasterkern (dither, MSB links, zwart=1)',async()=>{
+  const core=await import('../public/raster-core.js');
+  // Reference: the server's original Atkinson implementation, kept here as the contract.
+  const reference=(pixels,width,height)=>{
+    const values=Float32Array.from(pixels),packed=Buffer.alloc(height*48);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const i=y*width+x,value=values[i],mono=value<128?0:255;
+      if(mono===0)packed[y*48+(x>>3)]|=0x80>>(x&7);
+      const error=(value-mono)/8;
+      for(const [dx,dy] of [[1,0],[2,0],[-1,1],[0,1],[1,1],[0,2]]){const nx=x+dx,ny=y+dy;if(nx>=0&&nx<width&&ny<height)values[ny*width+nx]+=error;}
+    }
+    return packed;
+  };
+  let seed=7;const gray=Uint8Array.from({length:384*40},()=>(seed=(seed*1103515245+12345)&0x7fffffff)%256);
+  assert.deepEqual(Buffer.from(core.pack(core.atkinson(gray,384,40),384,40)),reference(gray,384,40));
+  assert.deepEqual(packRaster(gray,384,40,true),reference(gray,384,40));
+  const mono=core.threshold(gray);assert.deepEqual(core.unpack(core.pack(mono,384,40),384,40),mono);
+  for(const name of ['atkinson','floyd','bayer','threshold']){const out=core.DITHERS[name](gray,384,40);assert.equal(out.length,gray.length);assert.ok(out.every(v=>v===0||v===1));}
+});

@@ -61,7 +61,7 @@ test('Onboarding: any printer enrolls, claim slip has a readable 8-letter code, 
   const snapshot=await alice.request('/api/snapshot');
   assert.equal(snapshot.devices[0].id,one.id);assert.equal(snapshot.unclaimed.length,0);assert.ok(snapshot.devices[0].logs.length>0);
   assert.equal(snapshot.friends[0].has_printer,true);
-  // Client-rendered bitmap → queue → LED → button prints → content deleted.
+  // Client-rendered bitmap â†’ queue â†’ LED â†’ button prints â†’ content deleted.
   const before=two.printed.length;
   const sent=await alice.request('/api/messages',{recipient_id:b.id,...bitmap()},201);
   await two.settle();assert.equal(two.printed.length,before);assert.equal(two.led,'solid');
@@ -115,7 +115,7 @@ test('Failed personal mail returns to the queue; retries reuse the job id so a l
   assert.equal((await db.one('SELECT state FROM messages WHERE id=$1',[sent.id])).state,'printed');
   assert.equal((await db.one('SELECT count(*)::int AS n FROM jobs WHERE message_id=$1',[sent.id])).n,1);
   assert.equal((await db.one('SELECT id FROM jobs WHERE message_id=$1',[sent.id])).id,job.id);
-  // Printed but the receipt is lost: timeout → back in queue → next press is answered from firmware memory.
+  // Printed but the receipt is lost: timeout â†’ back in queue â†’ next press is answered from firmware memory.
   const second=await alice.request('/api/messages',{recipient_id:b.id,...bitmap(48)},201);
   sim.faults=['lose'];await sim.press();assert.equal(sim.printed.length,base+2);
   await db.query("UPDATE jobs SET deadline=1 WHERE message_id=$1",[second.id]);await maintain(r.service);
@@ -149,6 +149,20 @@ test('Auto-print prints on arrival and when the printer comes back online',async
   await sim.settle();assert.equal((await db.one('SELECT attempts,state FROM messages WHERE id=$1',[failing.id])).state,'pending');
   assert.equal(sim.printed.length,base+2);
   await sim.press();assert.equal(sim.printed.length,base+3);
+});
+
+test('Mail to yourself queues and prints (no friendship needed), mail to a stranger is refused',async t=>{
+  const r=await setup(t),{db}=r,{alice,bob,a,b}=await friends(r),sim=new HttpsSlipSimulator(r.base,{id:'slip-aabbccddeeff',secret:'a'.repeat(32)});
+  await alice.request('/api/messages',{recipient_id:a.id,...bitmap()},409);
+  await sim.session();await sim.settle();await bob.request(`/api/devices/${sim.id}/adopt`,{});await sim.settle();
+  const base=sim.printed.length;
+  const mine=await bob.request('/api/messages',{recipient_id:b.id,...bitmap()},201);
+  await sim.settle();assert.equal(sim.led,'solid');
+  await sim.press();assert.equal(sim.printed.length,base+1);
+  assert.equal((await db.one('SELECT state FROM messages WHERE id=$1',[mine.id])).state,'printed');
+  // After unfriending, Alice can no longer reach Bob's printer.
+  await db.query('DELETE FROM relationships');
+  await alice.request('/api/messages',{recipient_id:b.id,...bitmap()},403);
 });
 
 test('Admin portal: all devices, logs from device and server, invites, actions, firmware releases and OTA',async t=>{

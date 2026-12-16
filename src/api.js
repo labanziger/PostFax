@@ -45,7 +45,7 @@ export function createApp(service,config,simulators=new Map()) {
   const requestLimiter=(max,windowMs=60000)=>config.serverless?durableLimiter(db,`browser:${max}:${windowMs}`,max,windowMs):limiter(max,windowMs);
   app.disable('x-powered-by');
   if(config.production)app.set('trust proxy',1);
-  app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],imgSrc:["'self'",'data:','blob:'],connectSrc:["'self'"],fontSrc:["'self'"],workerSrc:["'self'"],manifestSrc:["'self'"],upgradeInsecureRequests:config.production?[]:null}},strictTransportSecurity:config.production?undefined:false}));
+  app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],styleSrcAttr:["'unsafe-inline'"],imgSrc:["'self'",'data:','blob:'],connectSrc:["'self'"],fontSrc:["'self'"],workerSrc:["'self'"],manifestSrc:["'self'"],upgradeInsecureRequests:config.production?[]:null}},strictTransportSecurity:config.production?undefined:false}));
   if(config.transport==='https-poll'){
     app.use('/api/device/v1',deviceHttpRouter(service));
     app.use('/api/internal',maintenanceRouter(service));

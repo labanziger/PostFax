@@ -108,12 +108,14 @@ export class PostFaxService {
   }
   async send(userId,recipientId,renderId,verified=false) {
     const result=await this.db.tx(async tx=>{
-      requireThat(userId!==recipientId,400,'Stuur post naar een vriend.');
-      const [a,b]=pair(userId,recipientId);
-      const relation=await tx.one("SELECT * FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b]);
-      requireThat(relation,403,'Alleen vrienden kunnen elkaar post sturen.');
+      // Sending to yourself is allowed: handy to try your own printer.
+      if(userId!==recipientId){
+        const [a,b]=pair(userId,recipientId);
+        const relation=await tx.one("SELECT * FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b]);
+        requireThat(relation,403,'Alleen vrienden kunnen elkaar post sturen.');
+      }
       const device=await tx.one('SELECT * FROM devices WHERE owner_id=$1 AND designated=TRUE',[recipientId]);
-      requireThat(device,409,'Deze vriend heeft nog geen printer gekoppeld.');
+      requireThat(device,409,userId===recipientId?'Je hebt nog geen printer gekoppeld.':'Deze vriend heeft nog geen printer gekoppeld.');
       const render=await tx.one("SELECT * FROM renders WHERE id=$1 AND user_id=$2 AND purpose='personal' AND expires>$3",[renderId,userId,now()]);
       requireThat(render,400,'Voorbeeld verlopen. Probeer opnieuw te versturen.');
       requireThat(!(await tx.one('SELECT id FROM messages WHERE render_id=$1',[renderId])),409,'Deze afdruk is al verzonden.');
@@ -471,7 +473,7 @@ export class PostFaxService {
         if(await this.otaRunning(tx,d.id))continue;
         const job=await tx.one("SELECT j.*,m.render_id,m.height,m.sender_id,m.recipient_id,m.kind,m.position FROM jobs j JOIN messages m ON m.id=j.message_id JOIN batches b ON b.id=j.batch_id WHERE j.device_id=$1 AND j.state='authorized' AND b.state='active' ORDER BY m.position LIMIT 1",[d.id]);
         if(!job)continue;
-        if(job.kind==='personal'){
+        if(job.kind==='personal' && job.sender_id!==job.recipient_id){
           const [a,b]=pair(job.sender_id,job.recipient_id);
           const friendship=await tx.one("SELECT a FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b]);
           if(!friendship){await this.discardTx(tx,{id:job.message_id,device_id:d.id,render_id:job.render_id,state:'authorized'},'friendship_revoked');continue;}
