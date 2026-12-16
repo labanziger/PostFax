@@ -1,4 +1,23 @@
-# Slip / PostFax HTTPS firmware 0.3.0
+# Slip / PostFax HTTPS firmware 0.3.1
+
+## What changed in 0.3.1
+
+Fixes from the firmware review in [REVIEW.md](REVIEW.md). Each change stays within what the live pilot server accepts: no new top-level keys and no new event types.
+
+- **No more lost receipts or presses.**
+  - A failed flash write no longer swallows the "printed" receipt (H1).
+  - When the server refuses log lines, the request is resent at once without them, so a button press in it stays fresh (H2).
+- **Wi-Fi dropouts no longer open the setup hotspot.** Once the printer has been connected since boot, it keeps retrying the saved network. At boot it waits 60 s before falling back to the hotspot (H3).
+- **A factory reset keeps the printer's identity** (device secret and hotspot password), so the cloud still recognises it (H4).
+- **The button answers at once:** a white blink, pink for a long press (a wave), red when offline (M1).
+- **Hotspot by button:** a long press while the hotspot is open closes it and goes back to the saved Wi-Fi (M3).
+- **Small fixes:**
+  - The reboot and hotspot commands wait until their ack has been sent (M2).
+  - An invalid `config` command no longer half-applies (L1).
+  - The state snapshot is rebuilt once a second instead of four times (L2).
+  - The `state` reports `max_alloc`, the largest free heap block (L4).
+
+Not run on hardware yet. Deferred until it can be tested on a board: OTA trial timing, printer task priority, double-buffered printing and TLS keep-alive (see REVIEW.md).
 
 ## What changed in 0.3.0
 

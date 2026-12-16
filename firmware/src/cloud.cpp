@@ -146,13 +146,14 @@ void cmdOta(JsonObjectConst c, const char* id) {
 }
 
 void cmdConfig(JsonObjectConst c, const char* id) {
-  if (c["name"].is<const char*>()) settings.name = String(c["name"].as<const char*>()).substring(0, 32);
-  if (c["led_max"].is<int>()) settings.ledMax = constrain(c["led_max"].as<int>(), 0, 255);
+  // Validate everything before changing anything: a refused command leaves no half-applied settings.
   if (c["printer_baud"].is<long>()) {
     long b = c["printer_baud"];
     if (b < 1200 || b > 921600) return ack(id, false, "invalid_baud");
-    settings.printerBaud = b;
   }
+  if (c["name"].is<const char*>()) settings.name = String(c["name"].as<const char*>()).substring(0, 32);
+  if (c["led_max"].is<int>()) settings.ledMax = constrain(c["led_max"].as<int>(), 0, 255);
+  if (c["printer_baud"].is<long>()) settings.printerBaud = c["printer_baud"].as<long>();
   JsonObjectConst heat = c["heat"];
   if (!heat.isNull()) {
     settings.heatEnabled = heat["enabled"] | settings.heatEnabled;
@@ -167,6 +168,28 @@ void cmdConfig(JsonObjectConst c, const char* id) {
   if (settings.lowTxPower) WiFi.setTxPower(WIFI_POWER_8_5dBm);
   ack(id, true);
   publishState();
+}
+
+// Reboot and hotspot switch wait until their ack has left: acks are not kept in
+// flash, and switching earlier meant the cloud never heard the command arrived.
+enum class Deferred : uint8_t { None, Reboot, Portal };
+Deferred deferred = Deferred::None;
+uint32_t deferredDeadline = 0;
+void deferUntilSent(Deferred what) {
+  deferred = what;
+  deferredDeadline = millis() + 8000;
+}
+void runDeferred() {
+  if (deferred == Deferred::None) return;
+  if (!httpTransportIdle() && (int32_t)(millis() - deferredDeadline) < 0) return;
+  Deferred what = deferred;
+  deferred = Deferred::None;
+  if (what == Deferred::Reboot) {
+    Serial.println("[cloud] restarting on request");
+    delay(100);
+    ESP.restart();
+  }
+  netOpenPortal();
 }
 }  // namespace
 
@@ -193,8 +216,8 @@ void cloudHandleCommand(const char* json, size_t len, const char* source) {
   else if (!strcmp(type, "identify")) { ledFlash(0xFFFFFF, 3); ack(id, true); }
   else if (!strcmp(type, "ping")) ack(id, true, nullptr, "pong");
   else if (!strcmp(type, "get_state")) { ack(id, true); publishState(); }
-  else if (!strcmp(type, "open_portal")) { ack(id, true); netOpenPortal(); }
-  else if (!strcmp(type, "reboot")) { ack(id, true); delay(500); ESP.restart(); }
+  else if (!strcmp(type, "open_portal")) { ack(id, true); deferUntilSent(Deferred::Portal); }
+  else if (!strcmp(type, "reboot")) { ack(id, true); deferUntilSent(Deferred::Reboot); }
   else { logf('w', "Onbekend commando: %s.", type); ack(id, false, "unknown_type"); }
 }
 
@@ -209,18 +232,29 @@ void cloudBegin() {
 void cloudReconfigure() { httpTransportReconfigure(); }
 bool cloudConnected() { return httpTransportConnected(); }
 const char* cloudStatus() { return httpTransportStatus(); }
-void cloudLoop() { httpTransportLoop(); }
+void cloudLoop() {
+  httpTransportLoop();
+  runDeferred();
+}
 void cloudButton(const char* press) {
+  bool online = cloudConnected();
   JsonDocument doc;
   doc["type"] = "button"; doc["press"] = press;
-  doc["queued"] = !cloudConnected(); doc["age_ms"] = 0;
-  logf('i', "Knop: %s%s", press, cloudConnected() ? "." : " (offline, wordt bewaard).");
-  if (!cloudConnected()) ledFlash(0xFF0000, 1);
+  doc["queued"] = !online; doc["age_ms"] = 0;
+  logf('i', "Knop: %s%s", press, online ? "." : " (offline, wordt bewaard).");
+  // Answer every press at once; the cloud's own reaction takes a TLS round trip.
+  // Red: offline. Pink: long press (a wave to a friend). White: anything else.
+  ledFlash(!online ? 0xFF0000 : !strcmp(press, "long") ? 0xFF2E88 : 0xFFFFFF, 1);
   publishEvent(doc);
 }
 void cloudJobStatus(const String& jobId, const char* st, const char* error) {
   if (error) logf('e', "Print %s mislukt: %s.", jobId.substring(0, 8).c_str(), error);
-  if (!strcmp(st, "printed") && !rememberJob(jobId)) { httpMarkStorageFault(); return; }
+  // A failed flash write must not swallow the receipt: without it the cloud retries the
+  // same job id, which this firmware would then answer with "duplicate" forever.
+  if (!strcmp(st, "printed") && !rememberJob(jobId)) {
+    logf('e', "Kon geprinte job %s niet onthouden (flash).", jobId.substring(0, 8).c_str());
+    httpMarkStorageFault();
+  }
   if (strcmp(st, "printing")) {  // terminal: printed or failed
     xSemaphoreTake(jobsLock, portMAX_DELAY);
     setInflight(jobId, false);
@@ -246,6 +280,7 @@ void cloudStateJson(JsonDocument& doc) {
   doc["ssid"] = WiFi.SSID();
   doc["rssi"] = WiFi.RSSI();
   doc["free_heap"] = ESP.getFreeHeap();
+  doc["max_alloc"] = ESP.getMaxAllocHeap();  // largest free block: what a TLS handshake needs
   doc["reset_reason"] = (int)esp_reset_reason();
   doc["paper"] = printerPaper();
   doc["printer"] = printerBusy() ? "busy" : "idle";

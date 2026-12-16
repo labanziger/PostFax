@@ -11,6 +11,11 @@ NetState state = NetState::Connecting;
 uint32_t connectDeadlineMs = 0;
 uint32_t lastVisitorMs = 0;
 String apName;
+// Once this boot has been online, a dropout is the router's problem, not a setup
+// problem: keep retrying the saved network instead of opening the hotspot (0.3.0 went
+// blue after 30 s and stopped trying for 3 minutes).
+bool everConnected = false;
+unsigned retries = 0;
 
 WiFiManagerParameter* pName;
 WiFiManagerParameter* pMqtt;
@@ -57,12 +62,12 @@ void onParamsSaved() {
   if (callbacks.settingsSaved) callbacks.settingsSaved();
 }
 
-void startConnect() {
+void startConnect(uint32_t timeoutMs = WIFI_CONNECT_TIMEOUT_MS) {
   state = NetState::Connecting;
   WiFi.mode(WIFI_STA);
   WiFi.begin();
   applyTxPower();
-  connectDeadlineMs = millis() + WIFI_CONNECT_TIMEOUT_MS;
+  connectDeadlineMs = millis() + timeoutMs;
   Serial.println("[net] connecting to saved Wi-Fi");
 }
 
@@ -108,8 +113,10 @@ void netBegin(bool forcePortal, const NetCallbacks& cb) {
   wm.setSaveParamsCallback(onParamsSaved);
   wm.setHostname(settings.deviceId.c_str());
 
+  // A router that comes back from a power cut is usually slower than the printer:
+  // give the first attempt a minute before falling back to the hotspot.
   if (forcePortal || !wm.getWiFiIsSaved()) startPortal();
-  else startConnect();
+  else startConnect(2 * WIFI_CONNECT_TIMEOUT_MS);
 }
 
 void netLoop() {
@@ -119,9 +126,16 @@ void netLoop() {
     case NetState::Connecting:
       if (up) {
         state = NetState::Connected;
+        everConnected = true;
+        retries = 0;
         logf('i', "Wifi verbonden met %s, %d dBm.", WiFi.SSID().c_str(), WiFi.RSSI());
       } else if ((int32_t)(now - connectDeadlineMs) >= 0) {
-        startPortal();
+        if (everConnected && wm.getWiFiIsSaved()) {
+          if (retries++ % 10 == 0) logf('w', "Wifi nog weg, blijf %s proberen.", wm.getWiFiSSID().c_str());
+          startConnect();
+        } else {
+          startPortal();
+        }
       }
       break;
     case NetState::Connected:
@@ -155,6 +169,14 @@ void netLoop() {
 
 void netOpenPortal() {
   if (state != NetState::Portal) startPortal();
+}
+
+bool netClosePortal() {
+  if (state != NetState::Portal || !wm.getWiFiIsSaved()) return false;
+  logf('i', "Hotspot gesloten met de knop, terug naar het opgeslagen wifi.");
+  wm.stopConfigPortal();
+  startConnect();
+  return true;
 }
 
 NetState netState() { return state; }

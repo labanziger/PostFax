@@ -160,8 +160,8 @@ void networkTask(void*) {
   uint64_t expires = 0;
   uint32_t nextAt = 0;
   unsigned failures = 0, badRequests = 0;
-  bool logsPaused = false;
-  uint32_t logsPausedAt = 0;
+  bool logsEnabled = true;
+  uint32_t logsRetryAt = 0;
   for (;;) {
     // Atomically consume wake/config flags relative to the main/printer tasks.
     // A read-then-clear of a volatile flag can otherwise lose a physical press.
@@ -170,7 +170,7 @@ void networkTask(void*) {
     reconfigure = false; wakeRequested = false;
     xSemaphoreGive(lock);
     if (reset) {
-      token = ""; expires = 0; failures = 0; blocked = false; connected = false; nextAt = 0;
+      token = ""; expires = 0; failures = 0; blocked = false; connected = false; nextAt = 0; logsEnabled = true;
     }
     uint32_t now = millis();
     if (urgent && connected && !failures) nextAt = now;
@@ -208,28 +208,40 @@ void networkTask(void*) {
       exchange["v"] = 1; exchange["boot_id"] = bootId; exchange["request_id"] = randomId(); exchange["state"] = state.as<JsonVariantConst>();
       JsonArray outgoing = exchange["events"].to<JsonArray>();
       String sentBoot[postfax::MaxEvents]; uint32_t sentSeq[postfax::MaxEvents] = {}; size_t sentCount = 0;
+      bool wasAttempted[postfax::MaxEvents] = {};
       xSemaphoreTake(lock, portMAX_DELAY);
       for (size_t i = 0; i < count && sentCount < postfax::MaxEvents; ++i) {
         JsonDocument event;
         if (deserializeJson(event, events[i].json)) continue;
         if (event["type"] == "button" && events[i].attempted) { event["queued"] = true; event["age_ms"] = events[i].boot == bootId ? (uint32_t)(millis() - events[i].at) : UINT32_MAX; }
         outgoing.add(event.as<JsonVariantConst>());
+        wasAttempted[sentCount] = events[i].attempted;
         sentBoot[sentCount] = events[i].boot; sentSeq[sentCount++] = events[i].seq;
         events[i].attempted = true;
       }
       xSemaphoreGive(lock);
-      if (logsPaused && millis() - logsPausedAt > 600000) logsPaused = false;
+      if (!logsEnabled && postfax::due(millis(), logsRetryAt)) logsEnabled = true;
       JsonArray logs = exchange["logs"].to<JsonArray>();
-      uint32_t logSeq = logsPaused ? 0 : logCollect(logs, 25);
+      uint32_t logSeq = logsEnabled ? logCollect(logs, 25) : 0;
       bool sentLogs = logs.size() > 0;
       if (!sentLogs) exchange.remove("logs");
       String body; serializeJson(exchange, body);
       response = post(base, "/api/device/v1/exchange", body, token);
       if (response.code == 400 && sentLogs) {
-        // A server without the `logs` field (before the friends edition) refuses the
-        // whole request. Keep the printer working; try logs again in ten minutes.
-        logsPaused = true; logsPausedAt = millis();
-        logf('w', "Server neemt geen logregels aan, 10 min zonder logs.");
+        // A server before the friends edition refuses the unknown `logs` key. Resend at
+        // once without logs, as if this request never happened: same token, no failure
+        // counted, and a fresh button press stays fresh (0.3.0 resent it as "queued",
+        // which the cloud ignores). Logs are tried again in an hour.
+        logsEnabled = false; logsRetryAt = millis() + 3600000;
+        xSemaphoreTake(lock, portMAX_DELAY);
+        for (size_t j = 0; j < sentCount; ++j) for (size_t i = 0; i < count; ++i) {
+          if (events[i].boot == sentBoot[j] && events[i].seq == sentSeq[j]) { events[i].attempted = wasAttempted[j]; break; }
+        }
+        xSemaphoreGive(lock);
+        logf('w', "Server neemt geen logregels aan; het komende uur zonder logs.");
+        nextAt = millis();
+        vTaskDelay(pdMS_TO_TICKS(20));
+        continue;
       }
       if (response.code == 400 && ++badRequests >= 3) {
         // The server keeps refusing this batch. Drop what was sent instead of retrying
@@ -347,7 +359,14 @@ void httpCancelPrint(const String& jobId) {
   xSemaphoreGive(lock);
 }
 void httpPublishState() { if (lock) { xSemaphoreTake(lock, portMAX_DELAY); wakeRequested = true; xSemaphoreGive(lock); } }
-void httpMarkStorageFault() { storageFault = true; connected = false; status = "storage_error"; }
+void httpMarkStorageFault() { storageFault = true; connected = false; setStatus("storage_error"); }
+bool httpTransportIdle() {
+  if (!lock) return true;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  bool idle = count == 0;
+  xSemaphoreGive(lock);
+  return idle;
+}
 void httpTransportReconfigure() {
   if (!lock) return;
   xSemaphoreTake(lock, portMAX_DELAY);
@@ -371,7 +390,7 @@ void httpTransportLoop() {
   if (!lock || !inbox) return;
   if (WiFi.status() == WL_CONNECTED && !ntpStarted) { configTime(0, 0, "pool.ntp.org", "time.google.com"); ntpStarted = true; }
   String signature = String(printerPaper()) + (printerBusy() ? "busy" : "idle");
-  if (millis() - lastSnapshot >= 250 || lastSignature != signature || !stateJson.length()) {
+  if (millis() - lastSnapshot >= 1000 || lastSignature != signature || !stateJson.length()) {
     JsonDocument state;
     cloudStateJson(state);
     state["uptime_ms"] = (uint64_t)esp_timer_get_time() / 1000ULL;

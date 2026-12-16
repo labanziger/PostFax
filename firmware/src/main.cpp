@@ -194,7 +194,9 @@ void loop() {
   if (e == ButtonEvent::Portal) {
     netOpenPortal();
   } else if (e != ButtonEvent::None && netState() == NetState::Portal) {
-    if (!printerBusy()) printSetupSlip();  // hotspot open: a press prints the setup slip
+    // Hotspot open: a press prints the setup slip, a long press leaves the hotspot.
+    if (e == ButtonEvent::Long && netClosePortal()) ledFlash(0xFFFFFF, 2);
+    else if (!printerBusy()) printSetupSlip();
   } else if (e != ButtonEvent::None) {
     cloudButton(buttonEventName(e));
   }

@@ -82,7 +82,17 @@ void settingsSaveLed(const String& json) {
 }
 
 void settingsFactoryReset() {
+  // Wipe Wi-Fi, settings, LED, job memory and OTA state, but keep the printer's identity.
+  // The cloud knows this printer by its secret; a new one locked it out for good on the
+  // pilot server. Ownership is released from the website ("Ontkoppelen"), not here.
+  prefs.begin("slip", true);
+  String secret = prefs.getString("secret", ""), apPass = prefs.getString("ap_pass", "");
+  prefs.end();
   WiFi.disconnect(true, true);  // erase saved Wi-Fi credentials
   nvs_flash_erase();
   nvs_flash_init();
+  prefs.begin("slip", false);
+  if (secret.length() == 32) prefs.putString("secret", secret);
+  if (apPass.length() >= 8) prefs.putString("ap_pass", apPass);
+  prefs.end();
 }

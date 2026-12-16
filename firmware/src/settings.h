@@ -4,7 +4,7 @@
 
 // Persistent device settings, stored in NVS (namespace "slip").
 struct Settings {
-  // identity (generated on first boot, wiped by factory reset)
+  // identity (generated on first boot, kept by factory reset)
   String deviceId;     // "slip-" + 12 hex chars of the MAC, derived, not stored
   String secret;       // Existing device secret, 32 hex chars
   String apPassword;   // hotspot password, 8 digits
@@ -28,4 +28,4 @@ extern Settings settings;
 void settingsLoad();
 void settingsSave();
 void settingsSaveLed(const String& json);
-void settingsFactoryReset();  // wipes NVS + Wi-Fi credentials
+void settingsFactoryReset();  // wipes NVS + Wi-Fi credentials, keeps the device secret

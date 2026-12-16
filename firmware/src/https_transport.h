@@ -13,3 +13,4 @@ void httpPublishState();
 bool httpReservePrint(const String& jobId);
 void httpCancelPrint(const String& jobId);
 void httpMarkStorageFault();
+bool httpTransportIdle();  // no events waiting to be sent

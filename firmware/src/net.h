@@ -14,5 +14,6 @@ struct NetCallbacks {
 void netBegin(bool forcePortal, const NetCallbacks& cb);
 void netLoop();
 void netOpenPortal();
+bool netClosePortal();  // back to the saved Wi-Fi; false if none is saved
 NetState netState();
 String netApName();
