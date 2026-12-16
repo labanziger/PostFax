@@ -19,6 +19,7 @@ import { productionProblems } from './config.js';
 import { DevPrinter } from './dev-printer.js';
 import {deviceHttpRouter} from './device-http.js';
 import {maintenanceRouter,upkeep} from './maintenance.js';
+import {waveRoutes} from './features/waves.js';
 import {durableLimiter} from './rate-limit.js';
 
 const username=z.string().trim().toLowerCase().pipe(z.string().regex(/^[a-z0-9_]{3,24}$/,'Gebruik 3–24 kleine letters, cijfers of underscores.'));
@@ -172,10 +173,7 @@ export function createApp(service,config,simulators=new Map()) {
   const friendsOf=userId=>db.rows("SELECT u.id,u.username,u.display_name,u.bio,u.avatar,r.state AS relationship,r.requester,r.blocked_by,(d.id IS NOT NULL) AS has_printer,coalesce(d.online AND d.state_at>$2,false) AS printer_online FROM relationships r JOIN users u ON u.id=CASE WHEN r.a=$1 THEN r.b ELSE r.a END LEFT JOIN devices d ON d.owner_id=u.id AND d.designated=TRUE WHERE r.a=$1 OR r.b=$1 ORDER BY u.display_name",[userId,Date.now()-150000]);
   app.get('/api/friends',auth,asyncRoute(async(req,res)=>res.json(await friendsOf(req.user.id))));
   // Waves: registered before the generic friend actions below.
-  const wavesOf=userId=>db.rows("SELECT w.id,w.via,w.delivered,w.created_at,w.seen_at,CASE WHEN w.to_user=$1 THEN 'in' ELSE 'out' END AS direction,u.id AS friend_id,u.username,u.display_name FROM waves w JOIN users u ON u.id=CASE WHEN w.to_user=$1 THEN w.from_user ELSE w.to_user END WHERE w.to_user=$1 OR w.from_user=$1 ORDER BY w.created_at DESC LIMIT 20",[userId]);
-  app.post('/api/friends/:id/wave',auth,requestLimiter(120,3600000),asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.wave(req.user.id,req.params.id));}));
-  app.get('/api/waves',auth,asyncRoute(async(req,res)=>res.json(await wavesOf(req.user.id))));
-  app.post('/api/waves/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE waves SET seen_at=$2 WHERE to_user=$1 AND seen_at IS NULL',[req.user.id,Date.now()]);res.json({ok:true});}));
+  const {wavesOf}=waveRoutes(app,{service,db,auth,requestLimiter,asyncRoute,uuid});
   app.post('/api/friends/:id/:action',auth,requestLimiter(30,3600000),asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.relationship(req.user.id,req.params.id,req.params.action));}));
   app.get('/api/devices',auth,asyncRoute(async(req,res)=>res.json(await myDevices(req.user.id))));
   app.get('/api/devices/unclaimed',auth,asyncRoute(async(req,res)=>res.json(await unclaimedDevices())));
