@@ -58,7 +58,7 @@ export class DevPrinter extends HttpsSlipSimulator {
   }
   poke(){this.wake?.();}
   async command(command){
-    this.commands.push({id:command.id,type:command.type,job_id:command.job_id,feed_lines:command.feed_lines,at:Date.now()});
+    this.commands.push({id:command.id,type:command.type,job_id:command.job_id,feed_lines:command.feed_lines,text:command.text,at:Date.now()});
     this.commands=this.commands.slice(-30);
     if(command.type==='ota')return this.ota(command);
     if(command.type==='reboot'){this.event({type:'ack',cmd_id:command.id,ok:true});this.say('i','Herstart op verzoek van de cloud.');this.rebootNext=true;return;}

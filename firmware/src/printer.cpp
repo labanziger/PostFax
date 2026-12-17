@@ -68,9 +68,9 @@ bool waitReady() {
   return true;
 }
 
+// Plain LFs: the EM5820 ignores ESC d n, so slips ended right at the head.
 void feed(uint8_t lines) {
-  const uint8_t cmd[] = {0x1B, 'd', lines};
-  uart.write(cmd, sizeof cmd);
+  while (lines--) uart.write('\n');
 }
 
 void printText(const String& text) {

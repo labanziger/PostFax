@@ -53,7 +53,7 @@ pending → authorized → dispatched → accepted → printing → printed. Afw
 
 ## 15–16. Raster en printerprofiel
 
-Server rendert tekst en afbeeldingen naar 384 px, past orientatie/crop/brightness/contrast toe, dithered foto's en pakt zwart als 1, MSB links, 48 bytes/rij, geen header/padding/compressie. Preview wordt uit **dezelfde gepakte bytes** gedecodeerd. Verzending gebruikt het opgeslagen render-id/hash van die revisie. 1–3900 rijen; exact height*48 bytes; 3900=187200. Vijf feed_lines (ongeveer 2 cm om af te scheuren), geen text/qr in printcommando. Headers/witruimte tellen mee. Centraal profiel: 58/48 mm, 8 rijen/mm, 25 mm geschatte feedreserve, 500 mm doellengte, calibrated=false. Geen stille afkapping; te lang wordt geweigerd.
+Server rendert tekst en afbeeldingen naar 384 px, past orientatie/crop/brightness/contrast toe, dithered foto's en pakt zwart als 1, MSB links, 48 bytes/rij, geen header/padding/compressie. Preview wordt uit **dezelfde gepakte bytes** gedecodeerd. Verzending gebruikt het opgeslagen render-id/hash van die revisie. 1–3900 rijen; exact height*48 bytes; 3900=187200. Zes witregels (ongeveer 2,3 cm om af te scheuren) als `text` met zes LF's en `feed_lines: 0`: de EM5820 negeert ESC d, dus feed_lines deed niets. Geen qr in printcommando. Headers/witruimte tellen mee. Centraal profiel: 58/48 mm, 8 rijen/mm, 25 mm geschatte feedreserve, 500 mm doellengte, calibrated=false. Geen stille afkapping; te lang wordt geweigerd.
 
 ## 17. TLS
 

@@ -8,7 +8,7 @@ test('Slip-rastergrenzen: hoogte, breedte en byteaantal',()=>{
   for(const height of [0,3901,8000])assert.throws(()=>validateBitmap(384,height,Buffer.alloc(Math.max(0,height)*48)));
   for(const height of [1,3899,3900])assert.equal(validateBitmap(384,height,Buffer.alloc(height*48)),true);
   for(const width of [383,385])assert.throws(()=>validateBitmap(width,1,Buffer.alloc(48)));
-  assert.equal(p.max_bitmap_bytes,187200);assert.equal(p.feed_lines,5);assert.equal(p.calibrated,false);
+  assert.equal(p.max_bitmap_bytes,187200);assert.equal(p.feed_lines,6);assert.equal(p.calibrated,false);
   assert.throws(()=>validateBitmap(384,3900,Buffer.alloc(187199)));
   assert.throws(()=>validateBitmap(384,3900,Buffer.alloc(187201)));
 });

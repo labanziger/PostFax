@@ -506,7 +506,9 @@ export class PostFaxService {
         const url=`${this.config.publicUrl}/files/${job.render_id}.bin?e=${expires}&s=${signature(this.config.downloadSecret,job.render_id,expires)}`;
         await tx.query("UPDATE jobs SET state='dispatched',dispatched_at=$2,deadline=$3 WHERE id=$1",[job.id,now(),now()+Math.ceil(job.height*.08+60)*1000]);
         await tx.query("UPDATE messages SET state='dispatched' WHERE id=$1",[job.message_id]);
-        const commandId=await this.addCommand(tx,d.id,'print',{job_id:job.id,bitmap:{url,width:p.bitmap_width_px,height:job.height},feed_lines:p.feed_lines},job.id);
+        // The blank lines to tear off go as plain LFs in `text`: the EM5820 ignores ESC d
+        // (what feed_lines sends), so slips ended right at the head. Every firmware prints text after the bitmap.
+        const commandId=await this.addCommand(tx,d.id,'print',{job_id:job.id,bitmap:{url,width:p.bitmap_width_px,height:job.height},text:'\n'.repeat(p.feed_lines),feed_lines:0},job.id);
         await tx.query("INSERT INTO attempts(id,job_id,command_id,created_at,state) VALUES($1,$2,$3,$4,'dispatch_intent')",[randomUUID(),job.id,commandId,now()]);
         this.log(d.id,'info',`Printopdracht verstuurd: ${job.kind==='claim'?'claimbon':job.kind==='calibration'?'testbon':'bericht'} ${short(job.id)} (${job.height} rijen, ~${Math.round(estimatedLength(job.height))} mm).`);
         await this.led(tx,d.id);

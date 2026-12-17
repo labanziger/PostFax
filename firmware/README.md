@@ -1,5 +1,10 @@
 # Slip / PostFax HTTPS firmware 0.5.0
 
+## What changed in 0.6.2
+
+- **Blank paper after a slip, for real.** `feed()` sent ESC d n, which the EM5820 ignores: every slip ended right at the head. It now sends plain LFs. The server already sends the tear-off space as LFs in `text` (with `feed_lines: 0`), so this matters for the local setup slip and for older servers.
+- 0.6.1 was uploaded to the server but never installed.
+
 ## What changed in 0.6.1
 
 - **Downloads survive a pause.** Firmware updates and slip chunks failed with `download_incomplete` whenever the stream paused for 1 s, which weak Wi-Fi does often. Arduino core 2.0's `WiFiClientSecure::setTimeout(seconds)` sets only its own timeout, never `Stream`'s, and `Stream::readBytes` gives up after `Stream`'s default 1 s. Both paths now use `tlsReadFully()`, which reads whole blocks and waits up to 15 s (chunks) or 20 s (OTA) without a byte before giving up. The old code also read one byte per call, so downloads are faster too.
