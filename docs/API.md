@@ -74,6 +74,12 @@ Alleen accounts die expliciet in `ADMIN_USERNAMES` staan.
 | POST `/api/admin/devices/{ID}/test-print` | `{height:96,confirm:true}` of `{height:3900,confirm:true}`; uitsluitend vaste diagnostische rasterbon, twee feedregels |
 | POST `/api/admin/releases` | `{board,version,binary:base64}` → release met echte SHA-256 en bestandsgrootte |
 | POST `/api/admin/ota` | `{device_id,release_id,confirm:true}`; boardmatching, printervrijheid, aparte bevestiging en productie-TLS vereist |
+| GET `/api/admin/devices/{ID}` | één printer volledig: ruwe state, laatste 20 commands (state, sent_at, ack_at), updates en jobs |
+| GET `/api/admin/devices/{ID}/logs` | `?limit=` (max 500), `?before=<id>` en `?since=<ms>` nieuwste eerst; `?after=<id>` oudste eerst, om een log te volgen |
+| POST `/api/admin/devices/{ID}/action` | ook `{action:'watch',minutes:0–30}`: de printer pollt zo lang elke 2 s. Commands geven `command_id` terug |
+| GET/POST/DELETE `/api/admin/tokens` | sleutels voor `scripts/pfx.js`; POST alleen vanuit de browser, de sleutel komt één keer terug |
+
+Met `Authorization: Bearer pfx_…` (een sleutel uit Beheer) werken alle `/api/admin`-routes zonder cookie of CSRF, behalve sleutels maken en ontkoppelen, sleutel wissen of vergeten. Andere routes weigeren een sleutel.
 
 Config ondersteunt name (max32), led_max (0–255), printer_baud (1200–921600), heat.enabled/dots/time/interval, button_normally_closed en low_tx_power. Geen Wi-Fi/brokerwijziging via cloud. OTA-routes installeren nooit automatisch updates en kunnen niet door gewone gebruikers aangeroepen worden.
 

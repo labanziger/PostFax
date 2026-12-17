@@ -90,7 +90,18 @@ Zwaaien gebruikt alleen bestaande led-commando's. Het werkt dus op elke firmware
 
 Maak je eigen account en voeg de exacte gebruikersnaam aan `ADMIN_USERNAMES` in `.env` toe; herstart de service. Er is geen standaard adminwachtwoord of publieke beheertoegang. De beheerpaginakoppeling verschijnt onderaan.
 
-Het beheer toont actuele apparaatstate, commands, jobs, audit en productiegates. Expertconfiguratie valideert uitsluitend bestaande firmwarevelden. OTA-upload berekent SHA-256 en boardmatching; verzending is een aparte expliciete bevestiging. De simulator installeert geen firmware. De API heeft daarnaast een vast kleine testbitmap van 96 rijen en een 3900-rijen-kalibratiebitmap; zie [API.md](docs/API.md). Geen algemene print-API voor gewone gebruikers.
+Het beheer toont actuele apparaatstate, commands, jobs, audit en productiegates. Expertconfiguratie valideert uitsluitend bestaande firmwarevelden. OTA-upload berekent SHA-256 en boardmatching; verzending is een aparte expliciete bevestiging. De proefprinter doet een update na (downloaden, controleren, herstarten), zodat je OTA lokaal kunt testen. De API heeft daarnaast een vast kleine testbitmap van 96 rijen en een 3900-rijen-kalibratiebitmap; zie [API.md](docs/API.md). Geen algemene print-API voor gewone gebruikers.
+
+## Printers debuggen vanaf de command line
+
+`npm run -s pfx -- help` toont alles. Maak eerst in Beheer → Sleutels een sleutel en zet hem in `.env` als `POSTFAX_TOKEN` (en `POSTFAX_URL` als het niet om https://post-fax.vercel.app gaat). Daarmee kan jij, of een coding agent zoals Claude Code:
+
+- `pfx doctor`, `pfx show <printer>` en `pfx logs <printer> --follow` gebruiken om te kijken;
+- met `pfx watch <printer>` de printer 10 minuten elke 2 s laten pollen, zodat logs direct binnenkomen;
+- met `pfx do <printer> ping --wait` (of `get_state`, `test_print`, `reboot --yes`) commando's sturen en op het antwoord wachten;
+- met `pfx ota <printer> <firmware.bin> --yes` of `pfx ship <printer> --yes` (bouwen + installeren) firmware over de lucht installeren en volgen tot hij draait of terugrolt.
+
+Een printer noem je bij (een stuk van) zijn ID, zijn naam of de gebruikersnaam van de eigenaar. Zie ook [CLAUDE.md](CLAUDE.md).
 
 ## Checks
 

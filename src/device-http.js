@@ -113,9 +113,10 @@ export class DeviceHttpService {
       await this.service.flushDeletions();
       // Poll faster while something is happening on this printer.
       const busy=commands.length>0 || !!(await this.db.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('authorized','dispatched','accepted','printing') UNION ALL SELECT id FROM ota_deployments WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed','uncertain') LIMIT 1",[id]));
-      const reply={v:1,acknowledged_events:acknowledged,commands,next_poll_ms:busy?3000:(this.config.pollMs??15000)};
-      // Printers with the `led_state` capability get the LED they should show, every poll.
+      // Someone is watching this printer (pfx watch): poll every 2 s so logs show up live.
       const device=await this.db.one('SELECT * FROM devices WHERE id=$1',[id]);
+      const reply={v:1,acknowledged_events:acknowledged,commands,next_poll_ms:Number(device.watch_until||0)>Date.now()?2000:busy?3000:(this.config.pollMs??15000)};
+      // Printers with the `led_state` capability get the LED they should show, every poll.
       if(ledDeclared(device))reply.desired={led:await this.service.declaredLed(device)};
       reply.server_time_ms=Date.now();
       return reply;

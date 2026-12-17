@@ -115,6 +115,7 @@ summary.section-title{list-style:none;cursor:pointer}summary.section-title::-web
 .plain-list li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px dashed var(--ink)}
 .invite-box{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:14px;background:#fff;border:2px solid var(--ink);margin:12px 0}
 .code-display{font:700 1.5rem var(--mono);letter-spacing:.12em}
+.code-display.token{font-size:.85rem;letter-spacing:0;word-break:break-all;flex:1 1 260px}
 .admin .panel{margin-bottom:24px}
 
 /* ===== editor ===== */

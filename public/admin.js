@@ -1,7 +1,7 @@
 // Admin portal: every printer, its logs, remote actions, firmware and invites.
 import {$, esc, api, toast, confirmAction, copyText, patch, logList, ago, stamp, ledInfo} from './ui.js';
 
-export const admin = {data:null, logs:[], device:null, level:'all', older:true, invite:null, firmware:null};
+export const admin = {data:null, logs:[], device:null, level:'all', older:true, invite:null, firmware:null, token:null};
 const BAD_RESETS = new Set([4,5,6,7,9,14,15]);
 const BOARDS = {5:'lolin_c3_mini', 9:'lolin_s3_mini'};
 const boardLabel = b => ({lolin_c3_mini:'ESP32-C3', lolin_s3_mini:'ESP32-S3'})[b] || b || 'onbekend board';
@@ -11,6 +11,7 @@ const uptime = ms => {
   const m = Math.floor(ms / 60000);
   return m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} u ${m % 60} min` : `${Math.floor(m / 1440)} d ${Math.floor(m % 1440 / 60)} u`;
 };
+const clock = ms => new Date(ms).toLocaleTimeString('nl-NL', {hour:'2-digit', minute:'2-digit'});
 const rssiLabel = r => r == null ? '—' : `${r} dBm${r < -80 ? ' (zwak)' : r < -67 ? ' (matig)' : ''}`;
 
 export function adminDeviceIdFromPath(path = location.pathname) {
@@ -100,6 +101,7 @@ function deviceDetail(d) {
       ${actionButton(d, 'identify', 'Laat knipperen', off, '')}
       ${actionButton(d, 'get_state', 'Status opvragen', off)}
       ${actionButton(d, 'ping', 'Ping', off)}
+      ${d.watch_until > Date.now() ? actionButton(d, 'watch', `Live tot ${esc(clock(d.watch_until))} · stop`, 'data-minutes="0"', '') : actionButton(d, 'watch', 'Live volgen (10 min)', 'data-minutes="10"')}
       ${actionButton(d, 'test_print', 'Testbon', off)}
       ${d.owner ? '' : actionButton(d, 'print_claim', 'Claimbon printen', off, 'blue')}
       ${actionButton(d, 'clear_jobs', 'Wachtrij vrijmaken')}
@@ -185,7 +187,15 @@ function peopleSection(data) {
     <h3 class="section-title">UITNODIGEN</h3>
     <p class="small-copy">${data.invites.open} open uitnodiging${data.invites.open === 1 ? '' : 'en'}. Een code is 30 dagen geldig en werkt één keer.</p>
     ${admin.invite ? `<div class="invite-box"><span class="code-display">${esc(admin.invite.code)}</span><button class="button small" data-action="copy" data-text="${esc(`${location.origin}/account?invite=${admin.invite.code}`)}">Kopieer uitnodigingslink</button></div>` : ''}
-    <button class="button small blue" data-action="admin-invite">Maak uitnodiging</button>
+    <div><button class="button small blue" data-action="admin-invite">Maak uitnodiging</button></div>
+    <h3 class="section-title">SLEUTELS</h3>
+    <p class="small-copy">Voor <span class="mono">npm run pfx</span>: printers en logs vanaf de command line. Zet de sleutel in <span class="mono">.env</span> als <span class="mono">POSTFAX_TOKEN</span>. Je ziet hem maar één keer.</p>
+    ${admin.token ? `<div class="invite-box"><span class="code-display mono token">${esc(admin.token.token)}</span><button class="button small" data-action="copy" data-text="${esc(`POSTFAX_TOKEN=${admin.token.token}`)}">Kopieer</button></div>` : ''}
+    ${data.tokens?.length ? `<ul class="plain-list">${data.tokens.map(t => `<li><div><strong>${esc(t.label)}</strong> <span class="mono small-copy">@${esc(t.username)}</span><br><span class="small-copy muted">gemaakt ${esc(stamp(t.created_at))} · ${t.last_used_at ? `laatst gebruikt ${esc(ago(t.last_used_at))}` : 'nog niet gebruikt'}</span></div><button class="link-button" data-action="admin-revoke-token" data-id="${esc(t.id)}">Intrekken</button></li>`).join('')}</ul>` : ''}
+    <form class="inline-form" data-form="admin-token">
+      <label class="field"><span>Naam</span><input name="label" maxlength="40" value="claude" required></label>
+      <button class="button small" type="submit">Maak sleutel</button>
+    </form>
   </section>`;
 }
 
@@ -228,7 +238,7 @@ const CONFIRM = {
   reset_credentials: ['Device-sleutel wissen?', 'De volgende aanmelding van de printer zet een nieuwe sleutel. Alleen nodig na een factory reset.'],
   forget: ['Printer vergeten?', 'Alle gegevens van deze printer worden gewist. Meldt hij zich opnieuw, dan verschijnt hij als nieuwe printer.'],
 };
-const DONE = {identify:'De led knippert zo.', get_state:'Status opgevraagd.', ping:'Ping verstuurd.', test_print:'Testbon onderweg.', print_claim:'Claimbon onderweg.', clear_jobs:'Wachtrij vrijgemaakt.', unclaim:'Ontkoppeld.', assign:'Gekoppeld.', auto_print:'Opgeslagen.', power_save:'Instelling verstuurd.', reboot:'Herstart verstuurd.', open_portal:'Portal-opdracht verstuurd.', reset_credentials:'Sleutel gewist.', forget:'Printer vergeten.'};
+const DONE = {watch:'Live volgen aangepast.', identify:'De led knippert zo.', get_state:'Status opgevraagd.', ping:'Ping verstuurd.', test_print:'Testbon onderweg.', print_claim:'Claimbon onderweg.', clear_jobs:'Wachtrij vrijgemaakt.', unclaim:'Ontkoppeld.', assign:'Gekoppeld.', auto_print:'Opgeslagen.', power_save:'Instelling verstuurd.', reboot:'Herstart verstuurd.', open_portal:'Portal-opdracht verstuurd.', reset_credentials:'Sleutel gewist.', forget:'Printer vergeten.'};
 
 async function deviceAction(id, action, extra = {}) {
   if (CONFIRM[action] && !(await confirmAction(...CONFIRM[action]))) return false;
@@ -260,7 +270,7 @@ const readBase64 = file => new Promise((resolve, reject) => {
 
 export const adminActions = {
   'admin-device': async button => {
-    const extra = button.dataset.enabled != null ? {enabled: button.dataset.enabled === 'true'} : {};
+    const extra = button.dataset.enabled != null ? {enabled: button.dataset.enabled === 'true'} : button.dataset.minutes != null ? {minutes: Number(button.dataset.minutes)} : {};
     const done = await deviceAction(button.dataset.id, button.dataset.kind, extra);
     if (done && button.dataset.kind === 'forget') { history.replaceState({}, '', '/admin'); }
     if (done) await refreshAdmin();
@@ -282,6 +292,13 @@ export const adminActions = {
     admin.invite = await api('/api/admin/invites', {});
     await refreshAdmin();
     toast('Uitnodiging gemaakt.');
+  },
+  'admin-revoke-token': async button => {
+    if (!(await confirmAction('Sleutel intrekken?', 'Scripts die hem gebruiken, krijgen daarna geen toegang meer.', 'Intrekken'))) return;
+    await api(`/api/admin/tokens/${button.dataset.id}`, undefined, 'DELETE');
+    admin.token = null;
+    await refreshAdmin();
+    toast('Sleutel ingetrokken.');
   },
   'admin-delete-release': async button => {
     if (!(await confirmAction('Release verwijderen?', 'Het bestand wordt gewist. Printers houden hun huidige firmware.'))) return;
@@ -309,6 +326,11 @@ export const adminChanges = {
 };
 
 export const adminForms = {
+  'admin-token': async data => {
+    admin.token = await api('/api/admin/tokens', {label: data.label});
+    await refreshAdmin();
+    toast('Sleutel gemaakt. Kopieer hem nu.');
+  },
   'admin-assign': async (data, form) => { await deviceAction(form.dataset.id, 'assign', {user_id: data.user_id}); await refreshAdmin(); },
   'admin-ota': async (data, form) => {
     const d = deviceOf(form.dataset.id), r = admin.data.releases.find(x => x.id === data.release_id);

@@ -223,7 +223,7 @@ test('Range downloads, factory-reset keys, reboot recovery, maintenance boundary
   const maintenance=await fetch(r.base+'/api/internal/maintenance',{method:'POST',headers:{authorization:`Bearer ${r.config.workerSecret}`}});assert.equal(maintenance.status,200);
   await r.db.query("INSERT INTO maintenance_leases(name,owner,expires) VALUES('main','other',$1)",[Date.now()+60000]);
   assert.equal((await maintain(r.service)).skipped,true);
-  const health=await(await fetch(r.base+'/health')).json();assert.equal(health.ok,true);assert.equal(health.migration,'005-declared-led.sql');
+  const health=await(await fetch(r.base+'/health')).json();assert.equal(health.ok,true);assert.equal(health.migration,'006-agent-access.sql');
   // A cold start on the same database does not disturb anything.
   const cold=await createServerlessRuntime({...r.options});assert.ok(cold.app);
 });

@@ -19,7 +19,8 @@
     "cloud:verify": "node scripts/cloud-verify.js",
     "pilot:invites": "node --env-file-if-exists=.env scripts/pilot-invites.js",
     "cloud:scheduler": "node scripts/scheduler-setup.js",
-    "check": "node scripts/check.js"
+    "check": "node scripts/check.js",
+    "pfx": "node --env-file-if-exists=.env scripts/pfx.js"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.15",

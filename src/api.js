@@ -58,9 +58,23 @@ export function createApp(service,config,simulators=new Map()) {
   }));
   passport.serializeUser((user,done)=>done(null,user.id));
   passport.deserializeUser((id,done)=>db.one('SELECT * FROM users WHERE id=$1',[id]).then(user=>done(null,user||false),done));
+  // Command-line access (scripts/pfx.js): a key made in Beheer, sent as a Bearer token.
+  // It only opens /api/admin and acts as the admin who made it. No cookie, so no CSRF.
+  app.use(asyncRoute(async(req,res,next)=>{
+    const match=/^Bearer (pfx_[A-Za-z0-9_-]{20,100})$/.exec(req.get('authorization')||'');
+    if(!match)return next();
+    requireThat(/^\/api\/admin(\/|$)/.test(req.path),403,'Een sleutel werkt alleen voor /api/admin.');
+    const row=await db.one('SELECT t.id AS token_id,t.last_used_at,u.* FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1',[hash(match[1])]);
+    requireThat(row,401,'Sleutel onbekend of ingetrokken.');
+    const {token_id,last_used_at,...user}=row;
+    requireThat(isAdmin(user),403,'Alleen voor beheerders.');
+    req.user=user;req.viaToken=true;
+    if(Date.now()-Number(last_used_at||0)>60000)await db.query('UPDATE api_tokens SET last_used_at=$2 WHERE id=$1',[token_id,Date.now()]);
+    next();
+  }));
   app.use('/api',(req,res,next)=>{
     res.set('Cache-Control','no-store');
-    if(['GET','HEAD','OPTIONS'].includes(req.method))return next();
+    if(['GET','HEAD','OPTIONS'].includes(req.method) || req.viaToken)return next();
     const origin=req.get('origin');
     const allowedOrigins=[new URL(config.publicUrl).origin];
     if(!config.production)allowedOrigins.push(`http://127.0.0.1:${config.port}`,`http://localhost:${config.port}`);
@@ -83,6 +97,7 @@ export function createApp(service,config,simulators=new Map()) {
   };
   const publicDevice=d=>({id:d.id,name:d.name,online:deviceAvailable(d),ready:deviceReady(d),paper:d.state.paper||'unknown',printer:d.state.printer||'unknown',fw:d.state.fw||null,board:d.state.board||null,rssi:d.state.rssi??null,ssid:d.state.ssid||null,state_at:Number(d.state_at),desired_led:d.desired_led,designated:d.designated,auto_print:!!d.auto_print});
   const queueOf=deviceId=>db.rows("SELECT m.id,m.state,m.height,m.created_at,m.error,m.attempts,u.username AS sender,u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.device_id=$1 AND m.kind='personal' AND m.state NOT IN ('printed','discarded') ORDER BY m.position",[deviceId]);
+  const numbers=(row,...keys)=>{for(const key of keys)if(row[key]!=null)row[key]=Number(row[key]);return row;};
   const logsOf=(deviceId,limit=20,before=null)=>db.rows(`SELECT id,at,source,level,message FROM device_logs WHERE device_id=$1${before?' AND id<$3':''} ORDER BY id DESC LIMIT $2`,before?[deviceId,limit,before]:[deviceId,limit]).catch(()=>[]);
   const myDevices=async userId=>{
     const rows=await db.rows('SELECT * FROM devices WHERE owner_id=$1 ORDER BY designated DESC,created_at',[userId]),result=[];
@@ -287,28 +302,66 @@ export function createApp(service,config,simulators=new Map()) {
       logsOf(d.id,1),
     ]);
     const s=d.state||{};
-    return {...publicDevice(d),owner:owner?{id:d.owner_id,username:owner.username,display_name:owner.display_name}:null,created_at:Number(d.created_at),connected_at:Number(d.connected_at),uptime_ms:s.uptime_ms??null,free_heap:s.free_heap??null,max_alloc:s.max_alloc??null,ip:s.ip||null,mac:s.mac||null,chip:s.chip||null,printer_cts:s.printer_cts||null,reset_reason:s.reset_reason??null,reset_label:resetReasons[s.reset_reason]??null,settings:s.settings||null,led:s.led||null,waiting:counts.waiting,printed_week:counts.printed_week,active_job:job||null,ota:ota||null,last_log:last[0]||null};
+    return {...publicDevice(d),owner:owner?{id:d.owner_id,username:owner.username,display_name:owner.display_name}:null,created_at:Number(d.created_at),connected_at:Number(d.connected_at),uptime_ms:s.uptime_ms??null,free_heap:s.free_heap??null,max_alloc:s.max_alloc??null,ip:s.ip||null,mac:s.mac||null,chip:s.chip||null,printer_cts:s.printer_cts||null,reset_reason:s.reset_reason??null,reset_label:resetReasons[s.reset_reason]??null,settings:s.settings||null,led:s.led||null,caps:Array.isArray(s.caps)?s.caps:[],watch_until:Number(d.watch_until||0),waiting:counts.waiting,printed_week:counts.printed_week,active_job:job||null,ota:ota||null,last_log:last[0]||null};
   };
   app.get('/api/admin',auth,admin,asyncRoute(async(req,res)=>{
     const deviceRows=await db.rows('SELECT * FROM devices ORDER BY state_at DESC,created_at DESC');
-    const [devices,users,releases,ota,invites,jobs]=await Promise.all([
+    const [devices,users,releases,ota,invites,jobs,tokens]=await Promise.all([
       Promise.all(deviceRows.map(adminDevice)),
       db.rows('SELECT id,username,display_name,created_at FROM users ORDER BY created_at'),
       db.rows('SELECT id,board,version,sha256,size,created_at,notes FROM releases ORDER BY created_at DESC'),
       db.rows('SELECT o.*,r.version,r.board FROM ota_deployments o LEFT JOIN releases r ON r.id=o.release_id ORDER BY o.created_at DESC LIMIT 30'),
       db.one('SELECT count(*) FILTER (WHERE used_by IS NULL AND expires>$1)::int AS open,count(*)::int AS total FROM pilot_invites',[Date.now()]),
       db.rows("SELECT j.id,j.device_id,j.state,j.error,j.created_at,j.dispatched_at,m.kind,m.height,m.attempts FROM jobs j JOIN messages m ON m.id=j.message_id ORDER BY j.created_at DESC LIMIT 40"),
+      db.rows('SELECT t.id,t.label,t.created_at,t.last_used_at,u.username FROM api_tokens t JOIN users u ON u.id=t.user_id ORDER BY t.created_at DESC').catch(()=>[]),
     ]);
-    res.json({devices,users,releases,ota,invites,jobs,checks:productionProblems(config),profile:printerProfile,commit:(process.env.VERCEL_GIT_COMMIT_SHA||'').slice(0,7)||null,public_url:config.publicUrl});
+    res.json({devices,users,releases,ota,invites,jobs,tokens:tokens.map(t=>numbers(t,'created_at','last_used_at')),checks:productionProblems(config),profile:printerProfile,commit:(process.env.VERCEL_GIT_COMMIT_SHA||'').slice(0,7)||null,public_url:config.publicUrl});
   }));
+  // Newest first; with ?after=<id> oldest first, for following a log as it grows.
   app.get('/api/admin/devices/:id/logs',auth,admin,asyncRoute(async(req,res)=>{
     deviceIdSchema.parse(req.params.id);
-    const limit=Math.min(500,Math.max(1,Number(req.query.limit)||200)),before=Number(req.query.before)||null;
-    res.json(await logsOf(req.params.id,limit,before));
+    const limit=Math.min(500,Math.max(1,Number(req.query.limit)||200)),where=['device_id=$1'],params=[req.params.id];
+    const filter=(key,clause)=>{if(req.query[key]===undefined)return;const value=Number(req.query[key]);if(Number.isSafeInteger(value)&&value>=0){params.push(value);where.push(`${clause}$${params.length}`);}};
+    filter('before','id<');filter('after','id>');filter('since','at>=');
+    params.push(limit);
+    const rows=await db.rows(`SELECT id,at,source,level,message FROM device_logs WHERE ${where.join(' AND ')} ORDER BY id ${req.query.after?'ASC':'DESC'} LIMIT $${params.length}`,params).catch(()=>[]);
+    res.json(rows.map(row=>numbers(row,'id','at')));
+  }));
+  // One printer in full: raw state, recent commands (to see if one was acked), updates and jobs.
+  app.get('/api/admin/devices/:id',auth,admin,asyncRoute(async(req,res)=>{
+    deviceIdSchema.parse(req.params.id);
+    const d=await db.one('SELECT * FROM devices WHERE id=$1',[req.params.id]);requireThat(d,404,'Printer niet gevonden.');
+    const [base,commands,ota,jobs]=await Promise.all([
+      adminDevice(d),
+      db.rows("SELECT id,type,state,error,created_at,sent_at,ack_at FROM commands WHERE device_id=$1 AND type<>'led' ORDER BY created_at DESC LIMIT 20",[d.id]),
+      db.rows('SELECT o.id,o.state,o.error,o.created_at,o.command_id,r.version,r.board FROM ota_deployments o LEFT JOIN releases r ON r.id=o.release_id WHERE o.device_id=$1 ORDER BY o.created_at DESC LIMIT 10',[d.id]),
+      db.rows("SELECT j.id,j.state,j.error,j.created_at,j.dispatched_at,m.kind,m.height,m.attempts FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.device_id=$1 ORDER BY j.created_at DESC LIMIT 10",[d.id]),
+    ]);
+    res.json({...base,state:d.state,watch_until:Number(d.watch_until||0),server_time:Date.now(),
+      commands:commands.map(c=>numbers(c,'created_at','sent_at','ack_at')),ota_history:ota.map(o=>numbers(o,'created_at')),jobs:jobs.map(j=>numbers(j,'created_at','dispatched_at','attempts'))});
+  }));
+  // Keys for scripts/pfx.js. A key is shown once; only its hash is kept.
+  app.get('/api/admin/tokens',auth,admin,asyncRoute(async(req,res)=>{
+    res.json((await db.rows('SELECT t.id,t.label,t.created_at,t.last_used_at,u.username FROM api_tokens t JOIN users u ON u.id=t.user_id ORDER BY t.created_at DESC')).map(t=>numbers(t,'created_at','last_used_at')));
+  }));
+  app.post('/api/admin/tokens',auth,admin,requestLimiter(10,3600000),asyncRoute(async(req,res)=>{
+    requireThat(!req.viaToken,403,'Maak een sleutel in de browser.');
+    const label=z.string().trim().min(1).max(40).parse(req.body?.label||'cli'),id=randomUUID(),token=`pfx_${secret(24)}`;
+    await db.query('INSERT INTO api_tokens(id,user_id,token_hash,label,created_at) VALUES($1,$2,$3,$4,$5)',[id,req.user.id,hash(token),label,Date.now()]);
+    await db.tx(tx=>service.audit(tx,req.user.id,'api_token_created',id));
+    res.status(201).json({id,label,token});
+  }));
+  app.delete('/api/admin/tokens/:id',auth,admin,asyncRoute(async(req,res)=>{
+    uuid.parse(req.params.id);
+    await db.query('DELETE FROM api_tokens WHERE id=$1',[req.params.id]);
+    await db.tx(tx=>service.audit(tx,req.user.id,'api_token_revoked',req.params.id));
+    res.json({ok:true});
   }));
   app.post('/api/admin/devices/:id/action',auth,admin,requestLimiter(30),asyncRoute(async(req,res)=>{
     deviceIdSchema.parse(req.params.id);
-    const data=z.object({action:z.enum(['identify','ping','get_state','reboot','open_portal','print_claim','clear_jobs','unclaim','assign','test_print','auto_print','power_save','reset_credentials','forget']),user_id:z.string().optional(),enabled:z.boolean().optional()}).parse(req.body);
+    const data=z.object({action:z.enum(['identify','ping','get_state','reboot','open_portal','print_claim','clear_jobs','unclaim','assign','test_print','auto_print','power_save','reset_credentials','forget','watch']),user_id:z.string().optional(),enabled:z.boolean().optional(),minutes:z.number().int().min(0).max(30).optional()}).parse(req.body);
+    // Remove, re-key or forget a printer only in the browser, where the dialog asks first.
+    requireThat(!req.viaToken||!['unclaim','assign','reset_credentials','forget'].includes(data.action),403,'Doe dit in de browser (Beheer).');
     const d=await db.one('SELECT * FROM devices WHERE id=$1',[req.params.id]);requireThat(d,404,'Printer niet gevonden.');
     const who=`@${req.user.username}`;let result={ok:true};
     if(data.action==='print_claim'){
@@ -352,13 +405,18 @@ export function createApp(service,config,simulators=new Map()) {
         requireThat(await tx.one('SELECT id FROM users WHERE id=$1',[data.user_id]),404,'Gebruiker niet gevonden.');
         requireThat(!d.owner_id || d.owner_id===data.user_id,409,'Ontkoppel de printer eerst.');
         await service.attach(tx,data.user_id,d.id,`via beheer door ${who}`);
+      }else if(data.action==='watch'){
+        const minutes=data.minutes??10,until=minutes?Date.now()+minutes*60000:0;
+        await tx.query('UPDATE devices SET watch_until=$2 WHERE id=$1',[d.id,until]);
+        service.log(d.id,'info',minutes?`Meekijken ${minutes} min door ${who}: de printer pollt elke 2 s.`:`Meekijken gestopt door ${who}.`);
+        result={ok:true,watch_until:until};
       }else if(data.action==='auto_print'){
         await tx.query('UPDATE devices SET auto_print=$2 WHERE id=$1',[d.id,!!data.enabled]);
         service.log(d.id,'info',`Automatisch printen ${data.enabled?'aan':'uit'} (door ${who}).`);
       }else if(data.action==='power_save'){
         // Fewer heated dots at once lowers peak current (prevents brown-outs), at the cost of speed.
         requireThat(deviceAvailable(d),409,'Printer is offline.');
-        await service.addCommand(tx,d.id,'config',{heat:data.enabled?{enabled:true,dots:3,time:100,interval:120}:{enabled:false,dots:11,time:120,interval:40}});
+        result.command_id=await service.addCommand(tx,d.id,'config',{heat:data.enabled?{enabled:true,dots:3,time:100,interval:120}:{enabled:false,dots:11,time:120,interval:40}});
         service.log(d.id,'info',`Zuinige printstand ${data.enabled?'aan':'uit'} (door ${who}).`);
       }else if(data.action==='reset_credentials'){
         await tx.query('UPDATE devices SET credential_hash=NULL,credential_reset_until=$2 WHERE id=$1',[d.id,Date.now()+10*60000]);
@@ -381,7 +439,7 @@ export function createApp(service,config,simulators=new Map()) {
       }else{
         requireThat(deviceAvailable(d),409,'Printer is offline.');
         if(['reboot','open_portal'].includes(data.action))requireThat(!(await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[d.id])),409,'Wacht tot de huidige print klaar is.');
-        await service.addCommand(tx,d.id,data.action);
+        result.command_id=await service.addCommand(tx,d.id,data.action);
         service.log(d.id,'info',`Beheer: ${data.action} door ${who}.`);
       }
       await service.audit(tx,req.user.id,`admin_${data.action}`,d.id);
@@ -396,11 +454,12 @@ export function createApp(service,config,simulators=new Map()) {
       confirm:z.literal(true).optional()}).strict().parse(req.body);
     const confirmed=data.confirm===true;delete data.confirm;requireThat(Object.keys(data).length>0,400,'Geen instelling opgegeven.');
     requireThat(!data.server_url||confirmed,400,'Bevestig het wisselen van server.');
+    let commandId=null;
     await db.tx(async tx=>{const d=await tx.one('SELECT * FROM devices WHERE id=$1',[req.params.id]);requireThat(deviceAvailable(d),409,'Printer is offline.');
       // Older firmware acks unknown keys without acting on them: refuse instead of a false "ok".
       const caps=Array.isArray(d.state?.caps)?d.state.caps:[];
       requireThat(!data.server_url||caps.includes('server_url'),409,'Deze firmware kan nog niet van server wisselen (0.4 of nieuwer nodig).');
-      requireThat((data.print_low_priority===undefined&&data.print_prefetch===undefined)||caps.includes('print_tuning'),409,'Deze firmware kent deze printinstellingen nog niet (0.4 of nieuwer nodig).');await service.addCommand(tx,d.id,'config',data);await service.audit(tx,req.user.id,'expert_config',d.id);service.log(d.id,'info',`Instellingen gewijzigd door @${req.user.username}: ${JSON.stringify(data)}`);});res.json({ok:true});
+      requireThat((data.print_low_priority===undefined&&data.print_prefetch===undefined)||caps.includes('print_tuning'),409,'Deze firmware kent deze printinstellingen nog niet (0.4 of nieuwer nodig).');commandId=await service.addCommand(tx,d.id,'config',data);await service.audit(tx,req.user.id,'expert_config',d.id);service.log(d.id,'info',`Instellingen gewijzigd door @${req.user.username}: ${JSON.stringify(data)}`);});res.json({ok:true,command_id:commandId});
   }));
   app.post('/api/admin/firmware/inspect',auth,admin,requestLimiter(20),asyncRoute(async(req,res)=>{
     const data=z.object({head:z.string().max(400000)}).parse(req.body);
@@ -413,6 +472,9 @@ export function createApp(service,config,simulators=new Map()) {
     const found=inspectFirmware(bytes),board=data.board||found.board,version=data.version||found.version;
     requireThat(board,400,'Kies het board (C3 of S3).');requireThat(version,400,'Vul de versie in.');
     if(found.board)requireThat(found.board===board,400,`Dit bestand is voor ${found.board}, niet voor ${board}.`);
+    // The same file twice is one release, so a script can upload before every update.
+    const same=await db.one('SELECT id,board,version,sha256,size,created_at,notes FROM releases WHERE sha256=$1 AND board=$2',[hash(bytes),board]);
+    if(same)return res.json({...numbers(same,'created_at','size'),existing:true});
     const id=randomUUID();
     if(storage.putFirmware)await storage.putFirmware(id,bytes);
     else{await mkdir(path.join(config.dataDir,'firmware'),{recursive:true});await writeFile(path.join(config.dataDir,'firmware',`${id}.bin`),bytes,{mode:0o600});}
@@ -430,6 +492,7 @@ export function createApp(service,config,simulators=new Map()) {
   }));
   app.post('/api/admin/ota',auth,admin,requestLimiter(20),asyncRoute(async(req,res)=>{
     const data=z.object({device_id:z.string(),release_id:uuid,force:z.boolean().optional()}).parse(req.body);
+    const result={ok:true,deployment_id:randomUUID(),command_id:null};
     await db.tx(async tx=>{
       const d=await tx.one('SELECT * FROM devices WHERE id=$1',[data.device_id]),r=await tx.one('SELECT * FROM releases WHERE id=$1',[data.release_id]);
       requireThat(d && r,404,'Printer of release niet gevonden.');
@@ -440,10 +503,11 @@ export function createApp(service,config,simulators=new Map()) {
       requireThat(!(await service.otaRunning(tx,d.id)),409,'Er loopt al een update.');
       const e=Date.now()+30*60000,url=`${config.publicUrl}/firmware/${r.id}.bin?e=${e}&s=${signature(config.downloadSecret,`firmware:${r.id}`,e)}`;
       const command=await service.addCommand(tx,d.id,'ota',{board:r.board,version:r.version,url,sha256:r.sha256,size:r.size,force:!!data.force});
-      await tx.query("INSERT INTO ota_deployments(id,device_id,release_id,command_id,state,created_at) VALUES($1,$2,$3,$4,'queued',$5)",[randomUUID(),d.id,r.id,command,Date.now()]);
+      await tx.query("INSERT INTO ota_deployments(id,device_id,release_id,command_id,state,created_at) VALUES($1,$2,$3,$4,'queued',$5)",[result.deployment_id,d.id,r.id,command,Date.now()]);
+      result.command_id=command;
       await service.audit(tx,req.user.id,'ota_dispatched',d.id);
       service.log(d.id,'info',`Firmware-update naar ${r.version} klaargezet door @${req.user.username}.`);
-    });res.json({ok:true});
+    });res.json(result);
   }));
   app.post('/api/admin/invites',auth,admin,requestLimiter(20,3600000),asyncRoute(async(req,res)=>{
     const code=Array.from({length:10},()=>INVITE_ALPHABET[randomInt(INVITE_ALPHABET.length)]).join('');
@@ -467,7 +531,7 @@ export function createApp(service,config,simulators=new Map()) {
   }));
   app.get('/api/dev/sim/:id',auth,dev,asyncRoute(async(req,res)=>res.json((await simOwned(req)).snapshot())));
   app.post('/api/dev/sim/:id/control',auth,dev,requestLimiter(60),asyncRoute(async(req,res)=>{
-    const sim=await simOwned(req),data=z.object({action:z.enum(['short','double','long','offline','online','paper_ok','paper_out','paper_unknown','lose_terminal','partial_download','printer_busy','reboot','normal_speed','fast_speed'])}).parse(req.body);
+    const sim=await simOwned(req),data=z.object({action:z.enum(['short','double','long','offline','online','paper_ok','paper_out','paper_unknown','lose_terminal','partial_download','printer_busy','reboot','normal_speed','fast_speed','ota_rollback'])}).parse(req.body);
     await sim.control(data.action);res.json(sim.snapshot());
   }));
   app.get('/api/dev/sim/:id/paper/:job',auth,dev,asyncRoute(async(req,res)=>{

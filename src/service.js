@@ -441,6 +441,8 @@ export class PostFaxService {
         if(!command || ['completed','acked','rejected'].includes(command.state))return;
         await tx.query('UPDATE commands SET state=$2,ack_at=$3,error=$4 WHERE id=$1',[command.id,payload.ok?'acked':'rejected',now(),payload.ok?null:String(payload.error||'rejected').slice(0,100)]);
         if(command.type==='led' && !payload.ok)await tx.query('UPDATE devices SET last_led=NULL WHERE id=$1',[deviceId]);
+        // A refused update (busy, board mismatch) ends now instead of blocking the next one for 10 minutes.
+        if(command.type==='ota' && !payload.ok)await tx.query("UPDATE ota_deployments SET state='failed',error=$2 WHERE command_id=$1 AND state NOT IN ('success','rolled_back','failed','uncertain')",[command.id,String(payload.error||'rejected').slice(0,100)]);
         if(!payload.ok)this.log(deviceId,'warn',`Commando ${command.type} geweigerd: ${payload.error||'onbekend'}`);
         else if(command.type!=='led')this.log(deviceId,'info',`Commando ${command.type} ontvangen${payload.note?` (${payload.note})`:''}.`);
         if(command.job_id){

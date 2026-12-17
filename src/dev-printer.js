@@ -1,7 +1,7 @@
 // Local development only: a simulated Slip printer that keeps polling the real HTTPS
 // device API, like the firmware does. Shown on the "Proefprinters" page.
 import jsQR from 'jsqr';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -20,11 +20,15 @@ export class DevPrinter extends HttpsSlipSimulator {
     try{saved=JSON.parse(await readFile(path.join(dir,'identity.json'),'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;}
     if(!HEX.test(saved.secret||'')){saved={secret:randomBytes(16).toString('hex'),recent:[]};await writeFile(path.join(dir,'identity.json'),JSON.stringify(saved),{mode:0o600});}
     const printer=new DevPrinter(config.publicUrl,{id,secret:saved.secret});
-    Object.assign(printer,{config,dir,name,createdBy,recent:new Set(saved.recent||[]),speed:'fast',commands:[],offline:[],running:false,busy:false,glowUntil:0});
+    Object.assign(printer,{config,dir,name,createdBy,recent:new Set(saved.recent||[]),speed:'fast',commands:[],offline:[],running:false,busy:false,glowUntil:0,fw:saved.fw||'dev-printer-1',rollbackNext:false,otaReboot:null,rebootNext:false,resetReason:1});
+    printer.say('i',`Opgestart: firmware ${printer.fw} (proefprinter).`);
     printer.printed=[];
     return printer;
   }
-  state(){return {...super.state(),name:this.name,printer:this.busy?'busy':'idle',rssi:-48,fw:'dev-printer-1'};}
+  state(){return {...super.state(),name:this.name,printer:this.busy?'busy':'idle',rssi:-48,fw:this.fw,reset_reason:this.resetReason};}
+  // A device log line, sent with the next poll like the firmware's ring buffer.
+  say(l,m){this.logs.push({l,m,t:Date.now()});this.logs=this.logs.slice(-40);}
+  save(){return writeFile(path.join(this.dir,'identity.json'),JSON.stringify({secret:this.secret,recent:[...this.recent].slice(-8),fw:this.fw}),{mode:0o600});}
   // Poll like the firmware: right away while there is work, otherwise every few seconds.
   connect(){
     if(this.running)return;
@@ -38,7 +42,14 @@ export class DevPrinter extends HttpsSlipSimulator {
       try{
         if(!this.token)await this.session();
         const response=await this.exchange();
-        if(this.pending.length||response.commands.length)wait=200;
+        // After an update the printer restarts once the server has its "rebooting" report.
+        if(this.otaReboot&&!this.pending.some(event=>event.type==='ota'))await this.otaRestart();
+        // A reboot command restarts once its ack is out, like the firmware's deferUntilSent.
+        if(this.rebootNext&&!this.pending.some(event=>event.type==='ack')){
+          this.rebootNext=false;this.resetReason=3;this.reboot();this.token=null;this.pending=[];this.logs=[];
+          this.say('i',`Opgestart: firmware ${this.fw} (proefprinter), na herstart op verzoek.`);
+        }
+        if(this.pending.length||response.commands.length||this.otaReboot||this.rebootNext)wait=200;
         else wait=Math.min(response.next_poll_ms,this.config.devPollMs||3000);
       }catch(error){this.token=null;this.lastError=error.message;}
       await new Promise(resolve=>{this.wake=resolve;setTimeout(resolve,wait).unref?.();});
@@ -48,6 +59,8 @@ export class DevPrinter extends HttpsSlipSimulator {
   async command(command){
     this.commands.push({id:command.id,type:command.type,job_id:command.job_id,feed_lines:command.feed_lines,at:Date.now()});
     this.commands=this.commands.slice(-30);
+    if(command.type==='ota')return this.ota(command);
+    if(command.type==='reboot'){this.event({type:'ack',cmd_id:command.id,ok:true});this.say('i','Herstart op verzoek van de cloud.');this.rebootNext=true;return;}
     if(command.type!=='print'){
       const before=this.glow;
       await super.command(command);
@@ -74,11 +87,42 @@ export class DevPrinter extends HttpsSlipSimulator {
       else if(fault==='fail')this.event({type:'job',job_id:job,status:'failed',error:'printer_busy'});
       else{
         this.recent.add(job);
-        await writeFile(path.join(this.dir,'identity.json'),JSON.stringify({secret:this.secret,recent:[...this.recent].slice(-8)}),{mode:0o600});
+        await this.save();
         if(fault!=='lose')this.event({type:'job',job_id:job,status:'printed'});
       }
     }catch(error){this.event({type:'job',job_id:job,status:'failed',error:['download_failed','download_incomplete'].includes(error.message)?error.message:'download_failed'});}
     finally{this.busy=false;}
+  }
+  // A firmware update as the firmware does it: download, check size and sha256, report
+  // "rebooting", restart and report success. control('ota_rollback') makes the next one
+  // roll back instead, like new firmware that fails its trial.
+  async ota(command){
+    const refuse=error=>{this.event({type:'ack',cmd_id:command.id,ok:false,error});this.say('w',`Update geweigerd: ${error}.`);};
+    if(command.board!==this.board)return refuse('board_mismatch');
+    if(command.version===this.fw&&!command.force)return refuse('already_running');
+    if(this.busy)return refuse('busy');
+    this.event({type:'ack',cmd_id:command.id,ok:true});
+    const report=(status,error)=>this.event({type:'ota',status,version:command.version,board:this.board,...(error?{error}:{})});
+    report('downloading');this.say('i',`Update naar ${command.version}: downloaden (${command.size} bytes).`);
+    try{
+      const response=await fetch(command.url,{signal:AbortSignal.timeout(60000)});
+      if(response.status!==200)throw new Error('download_failed');
+      const bytes=Buffer.from(await response.arrayBuffer());
+      if(bytes.length!==command.size)throw new Error('size_mismatch');
+      report('verifying');
+      if(createHash('sha256').update(bytes).digest('hex')!==command.sha256)throw new Error('sha256_mismatch');
+    }catch(error){report('failed',error.message);this.say('e',`Update naar ${command.version} mislukt: ${error.message}.`);return;}
+    report('rebooting');this.say('i',`Update naar ${command.version} geschreven, herstarten.`);
+    this.otaReboot={version:command.version,rollback:this.rollbackNext};this.rollbackNext=false;
+  }
+  async otaRestart(){
+    const {version,rollback}=this.otaReboot;this.otaReboot=null;
+    if(!rollback)this.fw=version;
+    await this.save();
+    this.resetReason=3;this.reboot();this.token=null;this.pending=[];this.logs=[];
+    this.say('i',`Opgestart: firmware ${this.fw} (proefprinter).`);
+    if(rollback)this.say('e',`Firmware ${version} kwam niet door de proefstart; terug naar ${this.fw}.`);
+    this.event({type:'ota',status:rollback?'rolled_back':'success',version,board:this.board});
   }
   // A printed claim slip links to /claim; the page offers it as a button.
   claimUrl(raw,height){
@@ -100,6 +144,7 @@ export class DevPrinter extends HttpsSlipSimulator {
     else if(action==='printer_busy')this.faults.push('fail');
     else if(action==='normal_speed')this.speed='normal';
     else if(action==='fast_speed')this.speed='fast';
+    else if(action==='ota_rollback')this.rollbackNext=true;
     else if(action==='reboot'){this.reboot();this.token=null;this.pending=[];}
     this.poke();
   }
