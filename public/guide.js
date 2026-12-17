@@ -68,8 +68,8 @@ function setupSection(origin) {
   const blue = ledOf('Hotspot open');
   const steps = [
     [printer(blue), 'Zet hem aan.', 'De led wordt blauw: de hotspot <strong>Slip-XXXX</strong> is open.'],
-    [printer(blue, setupSlip(), 'printing'), 'Druk 1× op de knop.', 'Er komt een bon uit met het wifi-wachtwoord en een QR om te scannen.'],
-    [phone(`<div class="hg-bar">Wifi</div><ul class="hg-wifi"><li>Thuis</li><li class="on">Slip-XXXX <span>✓</span></li><li>Buren-5G</li></ul>`), 'Verbind met Slip-XXXX.', 'De instelpagina opent vanzelf. Zo niet: ga naar <code>192.168.4.1</code>.'],
+    [printer(blue, setupSlip(), 'printing'), 'Druk op de knop.', 'Eén keer. Er komt een bon uit met het wifi-wachtwoord en een QR om te scannen.'],
+    [phone(`<div class="hg-bar">Wifi</div><ul class="hg-wifi"><li>Thuis</li><li class="on">Slip-XXXX <span>✓</span></li><li>Buren-5G</li></ul>`), 'Verbind met <span class="nowrap">Slip-XXXX.</span>', 'De instelpagina opent vanzelf. Zo niet: ga naar <code>192.168.4.1</code>.'],
     [phone(`<div class="hg-bar">Slip</div><div class="hg-form"><span>Thuis</span><span>••••••••</span><label>PostFax API</label><span>${esc(host(origin))}</span><b>Save</b></div>`), 'Kies je wifi.', `Wachtwoord erbij. ${apiFieldHtml(origin)} Dan Save.`],
   ];
   return `<section class="hg-sec" id="hg-aan"><h2 class="bar">AANZETTEN</h2>
@@ -94,9 +94,9 @@ function claimSection(origin, user) {
       </div>
       <div>
         <ol class="hg-ways">
-          <li><strong>Scan de QR</strong> met je telefoon.</li>
-          <li><strong>Of typ de code</strong> bij Printer.</li>
-          <li><strong>Of kies Dit is mijn printer</strong> als hij daar al staat.</li>
+          <li><span><strong>Scan de QR</strong> met je telefoon.</span></li>
+          <li><span><strong>Of typ de code</strong> bij Printer.</span></li>
+          <li><span><strong>Of kies Dit is mijn printer</strong> als hij daar al staat.</span></li>
         </ol>
         <p class="small-copy">Bon kwijt? Druk op de knop, dan komt er een nieuwe.</p>
         ${user ? '<a class="button blue" href="/printer" data-route>Naar Printer</a>' : '<div class="actions"><a class="button yellow" href="/account?nieuw" data-route>Account maken</a><a class="button secondary" href="/account?inloggen" data-route>Inloggen</a></div>'}
