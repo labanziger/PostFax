@@ -2,6 +2,7 @@ import {$, $$, esc, api, setCsrf, toast, confirmAction, copyText, patch, logList
 import {admin, adminPage, loadAdmin, refreshAdmin, adminActions, adminForms, adminChanges} from './admin.js';
 import * as composer from './composer.js';
 import * as keepsakes from './keepsakes.js';
+import {guidePage, guideActions, LEDS, ledDot, presses, pressChip, apiFieldHtml} from './guide.js';
 
 const state = {
   session:null, friends:[], devices:[], dispatch:[], unclaimed:[], users:[], sims:[], waves:[], search:'',
@@ -31,7 +32,7 @@ const badge = ([cls, label]) => `<span class="badge ${cls}">${esc(label)}</span>
 // ---------- routing ----------
 const ALIASES = {'/printing-room':'/send', '/dispatch':'/sent', '/press':'/printer', '/claim':'/printer'};
 const route = (path = location.pathname) => path.startsWith('/admin') ? '/admin' : ALIASES[path] || path;
-const TITLES = {'/':'PostFax','/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax'};
+const TITLES = {'/':'PostFax','/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax', '/handleiding':'Handleiding — PostFax'};
 
 const firstName = u => String(u?.display_name || u?.username || '?').split(' ')[0];
 const buzz = pattern => { try { navigator.vibrate?.(pattern); } catch { /* not supported */ } };
@@ -57,7 +58,7 @@ function shell() {
   // the tab bar mid-tap would swallow the tap on a phone.
   patch('#tabbar', user ? nav.map(n => link(n, 'tab')).join('') : '');
   document.body.classList.toggle('has-tabbar', !!user);
-  patch('#site-footer', `<a href="/" data-route class="brand">POSTFAX</a>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}`);
+  patch('#site-footer', `<a href="/" data-route class="brand">POSTFAX</a><nav class="footer-links" aria-label="Meer"><a href="/handleiding" data-route>Handleiding</a>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}</nav>`);
 }
 const pageTop = title => `<div class="page-top"><h1 class="inked">${title}</h1></div>`;
 
@@ -86,7 +87,7 @@ function frontPage() {
       <li class="how-even"><span class="how-n">2</span><div><h3>Voeg een vriend toe.</h3><p>Zoek op gebruikersnaam.</p></div></li>
       <li class="how-link rev" aria-hidden="true"></li>
       <li><span class="how-n">3</span><div><h3>Stuur iets.</h3><p>Bij je vriend wordt de led groen. Eén druk op de knop en het komt eruit.</p></div></li>
-    </ol></section>`;
+    </ol><p class="how-more"><a class="button secondary" href="/handleiding" data-route>Handleiding</a></p></section>`;
 }
 
 function authPage() {
@@ -200,7 +201,7 @@ const devicesHtml = () => state.devices.map(deviceCard).join('');
 const setupSteps = () => `<ol class="setup-steps">
       <li>Zet de printer aan. De led wordt blauw en hij opent het wifi-netwerk <strong>Slip-XXXX</strong>.</li>
       <li>Verbind je telefoon met dat netwerk. Wachtwoord nodig? Druk één keer op de knop, dan print hij het.</li>
-      <li>Kies je eigen wifi en vul als cloudadres in: <code>${esc(location.origin)}</code> <button class="link-button" data-action="copy" data-text="${esc(location.origin)}">Kopieer</button></li>
+      <li>Kies je eigen wifi. ${apiFieldHtml(location.origin)}</li>
       <li>De led ademt wit en er komt een koppelbon uit. Je printer verschijnt dan hier.</li>
     </ol><p class="form-help">Later een ander wifi? Houd de knop 5 seconden vast.</p>`;
 function unclaimedHtml() {
@@ -235,16 +236,13 @@ function lastFriend() {
 }
 function buttonGuide() {
   const friend = lastFriend(), name = friend ? esc(firstName(friend)) : 'je vriend';
-  const led = (color, effect, label) => `<li><span class="led-dot ${effect}" style="--led:${color}"></span>${label}</li>`;
   return `<section class="panel button-guide"><h2>KNOP &amp; LED.</h2>
     <div class="guide-grid"><dl class="press-list">
-      <dt><span class="press">1×</span></dt><dd>Print de oudste post. Gloeit hij roze? Dan zwaai je terug.</dd>
-      <dt><span class="press">2×</span></dt><dd>Print alle post die wacht.</dd>
-      <dt><span class="press hold">2 tel</span></dt><dd>Zwaai naar ${name}: die printer gloeit dan roze.</dd>
-      <dt><span class="press hold">5 tel</span></dt><dd>Wifi-hotspot (blauw). Kort drukken print het wachtwoord.</dd>
+      ${presses(name).map(p => `<dt>${pressChip(p)}</dt><dd>${p.text}</dd>`).join('')}
     </dl><ul class="led-legend">
-      ${led('#00CC66', 'solid', 'Post wacht')}${led('#00CC66', 'breathe', 'Aan het printen')}${led('#FF2E88', 'breathe', 'Iemand zwaait')}${led('#FFFFFF', 'breathe', 'Wacht op koppeling')}${led('#0040FF', 'breathe', 'Hotspot open')}${led('#FF8000', 'breathe', 'Geen cloud')}${led('#FF0000', 'breathe', 'Geen wifi')}
-    </ul></div></section>`;
+      ${LEDS.filter(l => l.short).map(l => `<li>${ledDot(l)}${l.label}</li>`).join('')}
+    </ul></div>
+    <p class="guide-more"><a href="/handleiding" data-route>Hele handleiding</a></p></section>`;
 }
 function printerPage() {
   const code = new URLSearchParams(location.search).get('code') || '', has = state.devices.length > 0;
@@ -382,7 +380,8 @@ function paint() {
   shell();
   const r = route(), user = state.session.user;
   let html;
-  if (!user) html = location.pathname === '/' ? frontPage() : authPage();
+  if (r === '/handleiding') { const friend = user && lastFriend(); html = guidePage({user, friendName: friend ? firstName(friend) : '', origin: location.origin}); }
+  else if (!user) html = location.pathname === '/' ? frontPage() : authPage();
   else if (r === '/send') html = sendPage();
   else if (r === '/friends') html = friendsPage();
   else if (r === '/sent') html = sentPage();
@@ -392,7 +391,7 @@ function paint() {
   else if (r === '/simulator' && state.session.simulator) html = simulatorPage();
   else html = '<div class="page"><h1>VERKEERD ADRES.</h1><a href="/" data-route class="button">Naar het begin</a></div>';
   $('#main').innerHTML = html;
-  document.body.dataset.page = user ? r.slice(1) || 'home' : 'public';
+  document.body.dataset.page = r === '/handleiding' ? 'handleiding' : user ? r.slice(1) || 'home' : 'public';
   document.title = TITLES[r] || 'PostFax';
   if (user && r === '/send') { composer.mount($('#composer-root'), composerContext); mounted = '/send'; }
   if (user && r === '/printer') autoClaim();
@@ -471,6 +470,7 @@ const DEVICE_CONFIRM = {
 const DEVICE_DONE = {identify:'Kijk naar je printer: de led knippert.', get_state:'Status opgevraagd.', ping:'Ping verstuurd.', reboot:'Herstart verstuurd.', open_portal:'Hotspot gaat open.', remove:'Printer ontkoppeld.', discard_all:'Post weggegooid.', print_all:'Daar komt je post.'};
 const actions = {
   ...adminActions,
+  ...guideActions,
   'auth-tab': async b => { state.authMode = b.dataset.mode; state.authTouched = true; paint(); },
   copy: async b => copyText(b.dataset.text),
   install: async () => { if (!deferredInstall) return; deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; paint(); },

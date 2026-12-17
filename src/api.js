@@ -542,7 +542,7 @@ export function createApp(service,config,simulators=new Map()) {
   const publicDir=fileURLToPath(new URL('../public/',import.meta.url));
   app.get('/sw.js',(req,res,next)=>{res.set('Cache-Control','no-cache');next();});
   app.use(express.static(publicDir,{etag:true,maxAge:0}));
-  app.get(['/','/send','/printing-room','/friends','/dispatch','/sent','/press','/printer','/account','/claim','/simulator','/admin','/admin/*splat'],(req,res)=>res.sendFile(path.join(publicDir,'index.html')));
+  app.get(['/','/send','/printing-room','/friends','/dispatch','/sent','/press','/printer','/account','/claim','/simulator','/handleiding','/admin','/admin/*splat'],(req,res)=>res.sendFile(path.join(publicDir,'index.html')));
   app.use((err,req,res,next)=>{
     if(res.headersSent)return next(err);
     let status=err.status||500,message=err.message;
