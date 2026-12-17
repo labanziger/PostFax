@@ -531,7 +531,7 @@ export function createApp(service,config,simulators=new Map()) {
   }));
   app.get('/api/dev/sim/:id',auth,dev,asyncRoute(async(req,res)=>res.json((await simOwned(req)).snapshot())));
   app.post('/api/dev/sim/:id/control',auth,dev,requestLimiter(60),asyncRoute(async(req,res)=>{
-    const sim=await simOwned(req),data=z.object({action:z.enum(['short','double','long','offline','online','paper_ok','paper_out','paper_unknown','lose_terminal','partial_download','printer_busy','reboot','normal_speed','fast_speed','ota_rollback'])}).parse(req.body);
+    const sim=await simOwned(req),data=z.object({action:z.enum(['short','double','long','offline','online','paper_ok','paper_out','paper_unknown','lose_terminal','partial_download','printer_busy','reboot','normal_speed','fast_speed','ota_rollback','crash'])}).parse(req.body);
     await sim.control(data.action);res.json(sim.snapshot());
   }));
   app.get('/api/dev/sim/:id/paper/:job',auth,dev,asyncRoute(async(req,res)=>{

@@ -35,7 +35,7 @@ void rollbackAndRestart() {
   prefs.end();
   const esp_partition_t* p =
       esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, prev.c_str());
-  Serial.printf("[ota] rolling back to %s\n", prev.c_str());
+  logf('w', "Firmware %s kwam niet bij de cloud: terug naar de vorige versie (%s).", ver.c_str(), prev.c_str());
   if (p) esp_ota_set_boot_partition(p);
   delay(100);
   esp_restart();
@@ -63,6 +63,7 @@ void otaBootCheck() {
   }
   String prev = prefs.getString("prev", "");
   if (prev == runningPart->label) {  // the bootloader already reverted the update
+    logf('w', "Update naar %s teruggedraaid: die start niet.", prefs.getString("ver", "").c_str());
     prefs.putBool("pend", false);
     prefs.putString("report", "rolled_back");
     prefs.putString("rver", prefs.getString("ver", ""));
@@ -72,7 +73,7 @@ void otaBootCheck() {
   uint8_t tries = prefs.getUChar("tries", 0) + 1;
   prefs.putUChar("tries", tries);
   prefs.end();
-  Serial.printf("[ota] new firmware on trial, boot %u of %d\n", tries, OTA_MAX_BOOT_TRIES);
+  logf('i', "Nieuwe firmware %s op proef, start %u van %d.", SLIP_FW_VERSION, tries, OTA_MAX_BOOT_TRIES);
   if (tries > OTA_MAX_BOOT_TRIES) rollbackAndRestart();
   validating = true;
   validateTickMs = millis();
@@ -90,7 +91,7 @@ void otaLoop(bool cloudConnected) {
     prefs.putString("report", "success");
     prefs.putString("rver", prefs.getString("ver", ""));
     prefs.end();
-    Serial.println("[ota] new firmware confirmed");
+    logf('i', "Nieuwe firmware %s bevestigd: de cloud is bereikbaar.", SLIP_FW_VERSION);
   } else {
     uint32_t now = millis();
     if (WiFi.status() == WL_CONNECTED) validateConnectedMs += now - validateTickMs;

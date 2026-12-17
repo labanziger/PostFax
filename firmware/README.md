@@ -1,4 +1,15 @@
-# Slip / PostFax HTTPS firmware 0.4.0
+# Slip / PostFax HTTPS firmware 0.5.0
+
+## What changed in 0.5.0
+
+Built for C3 and S3; **not run on hardware yet** (neither is 0.4.0). Debugging from a distance; nothing changes in how the printer prints or talks to the server. `logs` keeps its shape (`m`, `l`, `t`, levels i/w/e), so the live server accepts it like before.
+
+- **The log survives a restart.** The 40-line ring lives in RTC memory, which a restart leaves alone, instead of normal RAM. After a crash, watchdog, reboot, OTA restart or rollback, the lines that had not reached the server are sent at the next start with "(voor herstart)" in front, and with their own time if the clock was set. After a brown-out they survive only if the voltage held up well enough. Power-on starts empty. Each line has its own checksum, and the ring has a magic and its size, so noise or a half-written line is dropped instead of sent. The ring is 5.9 KB of RTC memory; normal RAM gets the same amount back.
+- **Crashes say where.** `-Wl,--wrap=esp_panic_handler` puts a small hook in front of ESP-IDF's panic handler. It runs from IRAM, takes no locks, and records the reason, the task and up to eight code addresses in RTC memory. It then hands over to ESP-IDF, which prints and restarts as before. At the next start the printer logs two error lines: `Crash vorige start (Slip <version>): <reason>, taak <task>, ...` and `Crash-adressen (<version>): <addresses>`. On the S3 the addresses are a real backtrace. On the C3 they are the crash point, its caller, and then code addresses found on the stack (some can be stale). `pfx crash <printer>` turns them into functions and source lines using the ELF of that build: `pfx ship` and `scripts/package_artifacts.py` keep it in `firmware/artifacts/postfax-<version>-<board>.elf`.
+- **Lines that only went to USB serial now reach the log:** the loop watchdog's restart, a restart on request, a factory reset with the button, settings saved and Wi-Fi joined through the hotspot, the hotspot giving up, and the OTA trial (start n of 3, confirmed, rolled back).
+- The loop watchdog's task has 4 KB of stack instead of 2 KB, because it now logs. A log line waits at most 250 ms for the ring's lock, so the watchdog can always restart the board.
+
+The first board test, on Lucas's own C3 with USB in reach: install 0.5.0 by OTA, then `pfx do <printer> reboot --yes --wait` and `pfx logs <printer>`. The line "Herstart op verzoek." should arrive after the restart as "(voor herstart) Herstart op verzoek.".
 
 ## What changed in 0.4.0
 

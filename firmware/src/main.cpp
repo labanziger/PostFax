@@ -78,7 +78,7 @@ void checkBootButton(bool& forcePortal) {
     buttonPoll();
     uint32_t held = millis() - start;
     if (held >= BUTTON_FACTORY_RESET_MS) {
-      Serial.println("[boot] factory reset");
+      logf('w', "Fabrieksreset met de knop bij het opstarten.");
       ledFlash(0xFF0000, 5);
       delay(1500);
       settingsFactoryReset();
@@ -148,7 +148,7 @@ void watchdogTask(void*) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(5000));
     if (millis() - g_loopBeat > LOOP_WATCHDOG_MS) {
-      Serial.println("[watchdog] main loop stuck, rebooting");
+      logf('e', "Hoofdlus hangt al %u s, herstart.", (unsigned)((millis() - g_loopBeat) / 1000));
       delay(100);
       ESP.restart();
     }
@@ -180,7 +180,7 @@ void setup() {
   netBegin(forcePortal, cb);
 
   g_loopBeat = millis();
-  xTaskCreate(watchdogTask, "watchdog", 2048, nullptr, 1, nullptr);
+  xTaskCreate(watchdogTask, "watchdog", 4096, nullptr, 1, nullptr);  // room for logf
   Serial.println("[boot] ready. Type 'help' for console commands.");
 }
 

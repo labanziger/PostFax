@@ -99,7 +99,10 @@ Het beheer toont actuele apparaatstate, commands, jobs, audit en productiegates.
 - `pfx doctor`, `pfx show <printer>` en `pfx logs <printer> --follow` gebruiken om te kijken;
 - met `pfx watch <printer>` de printer 10 minuten elke 2 s laten pollen, zodat logs direct binnenkomen;
 - met `pfx do <printer> ping --wait` (of `get_state`, `test_print`, `reboot --yes`) commando's sturen en op het antwoord wachten;
-- met `pfx ota <printer> <firmware.bin> --yes` of `pfx ship <printer> --yes` (bouwen + installeren) firmware over de lucht installeren en volgen tot hij draait of terugrolt.
+- met `pfx ota <printer> <firmware.bin> --yes` of `pfx ship <printer> --yes` (bouwen + installeren) firmware over de lucht installeren en volgen tot hij draait of terugrolt;
+- met `pfx crash <printer>` zien waar de printer crashte (firmware 0.5 of nieuwer): de reden, en de adressen vertaald naar functies en regels in de code.
+
+Vanaf firmware 0.5 gaan de laatste logregels niet meer verloren bij een herstart: wat de server nog niet had, komt na de herstart binnen met "(voor herstart)" ervoor.
 
 Een printer noem je bij (een stuk van) zijn ID, zijn naam of de gebruikersnaam van de eigenaar. Zie ook [CLAUDE.md](CLAUDE.md).
 

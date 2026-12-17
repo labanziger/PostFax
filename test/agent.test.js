@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
@@ -128,6 +129,26 @@ test('Command-line access: keys, logs, watch and over-the-air updates',{timeout:
     const same=await bearer(token,'/api/admin/ota',{device_id:sim.id,release_id:first.id,force:true});
     await until(async()=>['rolled_back','success'].includes((await bearer(token,`/api/admin/devices/${sim.id}`)).ota_history.find(o=>o.id===same.deployment_id)?.state),'forced reinstall ended');
     assert.equal((await bearer(token,`/api/admin/devices/${sim.id}`)).ota_history.find(o=>o.id===same.deployment_id).state,'rolled_back');
+  });
+
+  await t.test('A crash: lines from before the restart arrive, and pfx crash reads the report',async()=>{
+    await idle();
+    sim.say('i','Laatste regel voor de crash.');await sim.control('crash');
+    const rows=await until(async()=>{const rows=await bearer(token,`/api/admin/devices/${sim.id}/logs?limit=20`);return rows.some(l=>l.message.startsWith('Crash-adressen'))&&rows;},'crash reported');
+    assert.ok(rows.some(l=>l.message==='(voor herstart) Laatste regel voor de crash.'));
+    const report=await pfx(token,['crash',sim.id,'--json']);
+    assert.equal(report.code,1,'no ELF exists for a simulated version');
+    const {crash,problem}=JSON.parse(report.stdout);
+    assert.equal(crash.reason,'Load access fault, taak loopTask, oorzaak 5, waarde 0x0.');
+    assert.deepEqual(crash.addresses,['0x42001234','0x42005678']);assert.match(problem,/No ELF/);
+    const doctor=await pfx(token,['doctor',sim.id]);
+    assert.equal(doctor.code,1);assert.match(doctor.stdout,/crashed .*pfx crash/);
+    // With a C3 build and its toolchain on this machine, the addresses decode to functions.
+    const elf=fileURLToPath(new URL('../firmware/.pio/build/c3/firmware.elf',import.meta.url));
+    if(existsSync(elf)){
+      const decoded=await pfx(token,['crash',sim.id,'--json','--elf',elf]),out=JSON.parse(decoded.stdout);
+      if(!/addr2line/.test(out.problem||'')){assert.equal(decoded.code,0,decoded.stderr);assert.equal(out.crash.frames.length,2);assert.match(out.crash.frames[0],/^0x42001234: \S/);}
+    }
   });
 
   await t.test('scripts/pfx.js: devices, ping --wait, ota follow and a revoked key',async()=>{

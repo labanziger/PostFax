@@ -58,7 +58,7 @@ void onParamsSaved() {
   settings.buttonNormallyClosed = strlen(pBtnNc->getValue()) > 0;
   settings.lowTxPower = strlen(pLowTx->getValue()) > 0;
   settingsSave();
-  Serial.println("[net] settings saved from portal");
+  logf('i', "Instellingen opgeslagen via de hotspot.");
   if (callbacks.settingsSaved) callbacks.settingsSaved();
 }
 
@@ -150,8 +150,8 @@ void netLoop() {
         if (WiFi.status() == WL_CONNECTED) {
           WiFi.mode(WIFI_STA);
           state = NetState::Connected;
-          Serial.printf("[net] connected to %s, ip %s\n", WiFi.SSID().c_str(),
-                        WiFi.localIP().toString().c_str());
+          logf('i', "Wifi verbonden met %s via de hotspot, %d dBm, ip %s.", WiFi.SSID().c_str(), WiFi.RSSI(),
+               WiFi.localIP().toString().c_str());
         } else {
           startConnect();
         }
@@ -159,7 +159,7 @@ void netLoop() {
       }
       if (WiFi.softAPgetStationNum() > 0) lastVisitorMs = now;
       if (now - lastVisitorMs >= PORTAL_IDLE_TIMEOUT_MS && wm.getWiFiIsSaved()) {
-        Serial.println("[net] hotspot idle, retrying saved Wi-Fi");
+        logf('i', "Hotspot ongebruikt, opnieuw verbinden met het opgeslagen wifi.");
         wm.stopConfigPortal();
         startConnect();
       }

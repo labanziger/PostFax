@@ -1,5 +1,5 @@
 {
-  "version": "0.4.0",
+  "version": "0.5.0",
   "transport": "https-v1",
   "flashed": false,
   "physicalVerified": false,
@@ -13,16 +13,16 @@
   "boards": [
     {
       "board": "lolin_c3_mini",
-      "file": "postfax-0.4.0-lolin_c3_mini.bin",
-      "bytes": 1183936,
-      "sha256": "843eefa21a98326b8514afb1ad2de206033b717a12a04c14c8e09674d398463d",
+      "file": "postfax-0.5.0-lolin_c3_mini.bin",
+      "bytes": 1179728,
+      "sha256": "22072050b5416034b63ecab59905b2a7850284dcd505c165683688646b559ce8",
       "application_offset": "0x10000"
     },
     {
       "board": "lolin_s3_mini",
-      "file": "postfax-0.4.0-lolin_s3_mini.bin",
-      "bytes": 1105712,
-      "sha256": "c3d2b90840720d13dc1f717101a4b96bf7c68eee44555391b3c44e316596d11f",
+      "file": "postfax-0.5.0-lolin_s3_mini.bin",
+      "bytes": 1102656,
+      "sha256": "0e3958ae6beb0d5e9f04d935e9316c508330cb9fd6b42a995b83cd6136281ef4",
       "application_offset": "0x10000"
     }
   ],

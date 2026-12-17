@@ -195,7 +195,7 @@ void runDeferred() {
   Deferred what = deferred;
   deferred = Deferred::None;
   if (what == Deferred::Reboot) {
-    Serial.println("[cloud] restarting on request");
+    logf('i', "Herstart op verzoek.");
     delay(100);
     ESP.restart();
   }

@@ -4,6 +4,13 @@
 // Device log: every line goes to USB serial and into a small ring buffer that
 // the HTTPS transport ships to the cloud with each exchange (admin portal → Logboek).
 // level: 'i' info, 'w' warning, 'e' error.
+//
+// The ring lives in RTC memory that a restart does not clear. Lines that had not reached
+// the cloud before a crash, watchdog, reboot or (if the voltage held) a brown-out are sent
+// after the restart, marked "(voor herstart)". A crash also leaves its reason and code
+// addresses, reported at the next start (decode them with: pfx crash <printer>).
+
+// Call first in setup(): restores the surviving lines and reports a crash from the last run.
 void logBegin();
 void logf(char level, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 

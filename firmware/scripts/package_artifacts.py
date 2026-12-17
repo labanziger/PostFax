@@ -20,6 +20,7 @@ for env, board in [('c3', 'lolin_c3_mini'), ('s3', 'lolin_s3_mini')]:
     if len(data) > 1966080:
         raise SystemExit(f'Image exceeds existing OTA slot: {env}')
     manifest['boards'].append({'board': board, 'file': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'application_offset': '0x10000'})
+    shutil.copyfile(source.with_name('firmware.elf'), artifacts / f'postfax-{version}-{board}.elf')  # for pfx crash
     for extra in ['bootloader.bin', 'partitions.bin']:
         shutil.copyfile(source.with_name(extra), artifacts / f'{env}-{extra}')
 manifest['trust'] = json.loads((root / 'certs/ca-manifest.json').read_text(encoding='utf-8'))

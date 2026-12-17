@@ -154,6 +154,14 @@ export class DevPrinter extends HttpsSlipSimulator {
     else if(action==='normal_speed')this.speed='normal';
     else if(action==='fast_speed')this.speed='fast';
     else if(action==='ota_rollback')this.rollbackNext=true;
+    else if(action==='crash'){
+      // Like firmware 0.5: unsent lines survive the restart, and the crash is reported at the next start.
+      const kept=this.logs.map(line=>({...line,m:`(voor herstart) ${line.m}`}));
+      this.reboot();this.token=null;this.pending=[];this.resetReason=4;this.logs=kept;
+      this.say('e',`Crash vorige start (Slip ${this.fw}): Load access fault, taak loopTask, oorzaak 5, waarde 0x0.`);
+      this.say('e',`Crash-adressen (${this.fw}): 42001234 42005678`);
+      this.say('i',`Opgestart: firmware ${this.fw} (proefprinter), herstart door crash.`);
+    }
     else if(action==='reboot'){this.reboot();this.token=null;this.pending=[];}
     this.poke();
   }

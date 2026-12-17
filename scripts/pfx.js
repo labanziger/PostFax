@@ -2,9 +2,10 @@
 // pfx: look at and debug PostFax printers from the command line. Made so a coding agent
 // (or a person) can read logs, send commands and install firmware over the air.
 // Needs POSTFAX_TOKEN, a key from Beheer → Sleutels. Run: npm run -s pfx -- <command>
-import {readFile} from 'node:fs/promises';
+import {readFile,copyFile,mkdir} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
-import {spawn} from 'node:child_process';
+import {spawn,execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -25,6 +26,8 @@ Look
                                    stuck jobs or updates, recent warnings and errors
   logs <printer> [-n 40] [--since 2h] [--level warn|error] [--source device|server]
        [--follow [--for 5m] [--until <regex>]]
+  crash <printer> [--elf file.elf] the last crash (firmware 0.5+): reason, and its code
+                                   addresses as functions and source lines
 Act
   watch <printer> [minutes|off]    the printer polls every 2 s (max 30 min): logs and
                                    commands arrive within seconds
@@ -46,12 +49,16 @@ Firmware
 Exit codes: 0 ok, 1 failed or timed out, 2 usage or access, 3 server unreachable.`;
 
 const BOOLEAN=new Set(['json','yes','follow','force','wait','help','no-follow','verbose']);
-const VALUE=new Set(['url','n','since','level','source','for','until','notes','timeout','env']);
+const VALUE=new Set(['url','n','since','level','source','for','until','notes','timeout','env','elf']);
 const SHORT={'-n':'n','-f':'follow','-y':'yes','-h':'help'};
 const root=fileURLToPath(new URL('..',import.meta.url));
 const BAD_RESETS={4:'crash',5:'interrupt watchdog',6:'task watchdog',7:'watchdog',9:'brown-out',14:'power glitch',15:'CPU lockup'};
 const TERMINAL_COMMAND=['acked','rejected','cancelled','completed'];
 const TERMINAL_OTA=['success','rolled_back','failed','uncertain'];
+const ENVS={lolin_c3_mini:'c3',lolin_s3_mini:'s3'};
+// Firmware 0.5+ reports a crash at the next start in two lines (src/logbuf.cpp).
+const CRASH=/^(?:\(voor herstart\) )?Crash-adressen \(([^)]*)\): ([0-9a-f ]+)$/i;
+const CRASH_REASON=/^(?:\(voor herstart\) )?Crash vorige start \(Slip [^)]*\): (.*)$/;
 
 class Exit extends Error{constructor(message,code){super(message);this.code=code;}}
 const fail=(message,code=1)=>{throw new Exit(message,code);};
@@ -92,7 +99,7 @@ function duration(text){
 const kb=n=>n==null?'?':`${Math.round(n/1024)} kB`;
 const uptime=ms=>{if(ms==null)return '?';const m=Math.floor(ms/60000);return m<60?`${m}m`:m<1440?`${Math.floor(m/60)}h ${m%60}m`:`${Math.floor(m/1440)}d ${Math.floor(m%1440/60)}h`;};
 const commitText=health=>'commit' in health?`commit ${health.commit??'(local, not on Vercel)'}`:'old deployment (no commit field): no keys, no device logs';
-const COMMANDS=['health','devices','releases','release','doctor','show','logs','watch','do','config','ota','ship'];
+const COMMANDS=['health','devices','releases','release','doctor','show','logs','crash','watch','do','config','ota','ship'];
 const say=(...lines)=>console.log(lines.join('\n'));
 const note=text=>console.error(text);
 
@@ -276,6 +283,58 @@ function platformio(){
   return found?[found,['-m','platformio']]:['pio',[]];
 }
 
+// ---------- crashes ----------
+function toolchainTool(board,tool){
+  const [pkg,prefix]=board==='lolin_s3_mini'?['toolchain-xtensa-esp32s3','xtensa-esp32s3-elf']:['toolchain-riscv32-esp','riscv32-esp-elf'];
+  const cores=[process.env.PLATFORMIO_CORE_DIR,path.join(root,'firmware','.platformio'),path.join(os.homedir(),'.platformio')].filter(Boolean);
+  return cores.map(core=>path.join(core,'packages',pkg,'bin',`${prefix}-${tool}${process.platform==='win32'?'.exe':''}`)).find(file=>existsSync(file))||null;
+}
+const elfName=(version,board)=>path.join(root,'firmware','artifacts',`postfax-${version}-${board}.elf`);
+async function findElf(version,board){
+  if(existsSync(elfName(version,board)))return elfName(version,board);
+  const built=ENVS[board]&&path.join(root,'firmware','.pio','build',ENVS[board],'firmware.elf');
+  if(built&&existsSync(built)&&(await readFile(built)).includes(`POSTFAX-FW|${version}|${board}|`))return built;
+  return null;
+}
+// ship keeps each build's ELF: addresses from a crash only decode against the exact build.
+async function keepElf(env){
+  const build=path.join(root,'firmware','.pio','build',env);
+  const marker=/POSTFAX-FW\|([^|]+)\|([^|]+)\|/.exec((await readFile(path.join(build,'firmware.bin'))).toString('latin1'));
+  if(!marker)return null;
+  await mkdir(path.join(root,'firmware','artifacts'),{recursive:true});
+  await copyFile(path.join(build,'firmware.elf'),elfName(marker[1],marker[2]));
+  return elfName(marker[1],marker[2]);
+}
+async function crash(api,opts,d){
+  const rows=await api.get(`/api/admin/devices/${d.id}/logs?limit=500`);
+  const at=rows.findIndex(line=>line.source==='device'&&CRASH.test(line.message));
+  if(at<0)return say(opts.json?JSON.stringify({crash:null}):`No crash report from ${d.id} in its last 500 log lines.${BAD_RESETS[d.reset_reason]?` Its last restart was a ${BAD_RESETS[d.reset_reason]}; firmware before 0.5.0 does not report crashes.`:''}`);
+  const [,version,list]=CRASH.exec(rows[at].message),addresses=list.trim().split(/\s+/).map(a=>`0x${a}`);
+  const reasonLine=rows.slice(at+1,at+4).find(line=>CRASH_REASON.test(line.message));
+  const result={at:rows[at].at,version,board:d.board,reason:reasonLine?CRASH_REASON.exec(reasonLine.message)[1]:null,addresses,elf:null,frames:null};
+  const elf=opts.elf||await findElf(version,d.board),addr2line=toolchainTool(d.board,'addr2line');
+  let problem=null;
+  if(!elf)problem=`No ELF for ${version} on ${d.board}: decode needs the exact build. pfx ship keeps it in firmware/artifacts/; otherwise check out that version, build it and pass --elf .pio/build/${ENVS[d.board]||'<env>'}/firmware.elf.`;
+  else if(!existsSync(elf))problem=`${elf} does not exist.`;
+  else if(!addr2line)problem=`addr2line for ${d.board} not found. Set PLATFORMIO_CORE_DIR to the PlatformIO folder that has the toolchain.`;
+  else{
+    result.elf=elf;
+    const {stdout}=await promisify(execFile)(addr2line,['-pfiaC','-e',elf,...addresses],{maxBuffer:1<<20});
+    result.frames=[];
+    for(const line of stdout.replace(/[A-Za-z]:[\\/][^\s:]*?[\\/]firmware[\\/]/g,'firmware/').split(/\r?\n/).filter(Boolean)){
+      if(/^0x[0-9a-f]+:/i.test(line))result.frames.push(line);
+      else if(result.frames.length)result.frames[result.frames.length-1]+=`\n${line}`;
+    }
+  }
+  if(opts.json)say(JSON.stringify({crash:result,problem},null,2));
+  else{
+    say(`${d.id} crashed in Slip ${version} on ${d.board} (reported ${time(result.at)}, ${ago(result.at)})`,`reason    ${result.reason||'?'}`);
+    if(result.frames){say('where'+(d.board==='lolin_s3_mini'?'     (backtrace, innermost first)':'     (1: crash point, 2: caller; then code addresses found on the stack, some may be stale)'));for(const frame of result.frames)say(frame.replace(/^/gm,'  '));}
+    else say(`addresses ${addresses.join(' ')}`);
+  }
+  if(problem)fail(problem,1);
+}
+
 async function doctor(api,opts,data,devices){
   const findings=[];
   const add=(level,device,text)=>findings.push({level,device:device?.id||null,text});
@@ -292,6 +351,8 @@ async function doctor(api,opts,data,devices){
     if(d.ota&&['failed','rolled_back','uncertain'].includes(d.ota.state)&&Date.now()-Number(d.ota.created_at)<86400000)add('warn',d,`last update to ${d.ota.version}: ${d.ota.state}${d.ota.error?` (${d.ota.error})`:''}`);
     const logs=await api.get(`/api/admin/devices/${d.id}/logs?limit=300&since=${Date.now()-86400000}`);
     const errors=logs.filter(l=>l.level==='error'),warnings=logs.filter(l=>l.level==='warn');
+    const crashed=logs.find(line=>CRASH.test(line.message));
+    if(crashed)add('bad',d,`crashed (reported ${ago(crashed.at)}); see where: pfx crash ${d.id}`);
     if(errors.length||warnings.length)add(errors.length?'bad':'warn',d,`last 24h: ${errors.length} errors, ${warnings.length} warnings. Newest: ${logs.filter(l=>l.level!=='info').slice(0,3).map(l=>`[${time(l.at)}] ${l.message}`).join(' | ')}`);
   }
   if(opts.json)say(JSON.stringify({server:health,findings},null,2));
@@ -321,6 +382,7 @@ async function main(){
   if(command==='doctor')return doctor(api,opts,data,target?[pick(devices,target)]:devices);
   const d=pick(devices,target);
   if(command==='show'){const detail=await api.get(`/api/admin/devices/${d.id}`);return out(detail,()=>deviceDetail(detail));}
+  if(command==='crash')return crash(api,opts,d);
   if(command==='logs'){
     const n=opts.n===undefined?40:Math.min(500,Math.max(0,Number(opts.n)||0));
     const rows=n?(await api.get(`/api/admin/devices/${d.id}/logs?limit=${n}${opts.since?`&since=${Date.now()-duration(opts.since)}`:''}`)).reverse():[];
@@ -370,12 +432,14 @@ async function main(){
   }
   if(command==='ota'){const result=await ota(api,opts,data,d,rest[0]);return opts.json&&say(JSON.stringify(result,null,2));}
   if(command==='ship'){
-    const env=opts.env||{lolin_c3_mini:'c3',lolin_s3_mini:'s3'}[d.board];
+    const env=opts.env||ENVS[d.board];
     if(!['c3','s3'].includes(env))fail(`Unknown board for ${d.id}; pass --env c3 or --env s3.`,2);
     if(!opts.yes)fail(`ship builds firmware and installs it on ${d.id} ("${d.name}"), which restarts it. Add --yes.`,2);
     const firmware=path.join(root,'firmware'),[python,prefix]=platformio();
     note(`Building ${env} with ${python} ...`);
     await run(python,[...prefix,'run','-e',env],{cwd:firmware,verbose:opts.verbose}).catch(error=>{if(error instanceof Exit)throw error;fail(`Cannot run PlatformIO (${error.message}). Set PFX_PIO_PYTHON to a python with platformio installed.`,2);});
+    const elf=await keepElf(env).catch(()=>null);
+    if(elf)note(`Kept ${path.relative(root,elf)} for pfx crash.`);
     const result=await ota(api,opts,data,d,path.join(firmware,'.pio','build',env,'firmware.bin'));
     return opts.json&&say(JSON.stringify(result,null,2));
   }
