@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "express",
+  "regions": ["dub1"],
   "functions": {
     "app.js": {
       "includeFiles": "{public/**,infra/supabase-root.crt,src/schema.sql,src/migrations/**}",

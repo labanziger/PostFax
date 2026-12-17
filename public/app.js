@@ -291,6 +291,7 @@ function simCards() {
 async function loadSnapshot() {
   const before = new Map(state.dispatch.map(m => [m.id, m.state]));
   Object.assign(state, await api('/api/snapshot'));
+  state.loaded = true;
   const printed = state.dispatch.filter(m => before.has(m.id) && before.get(m.id) !== 'printed' && m.state === 'printed');
   for (const m of printed) state.celebrate.add(m.id);
   if (printed.length) celebrate(printed);
@@ -374,7 +375,9 @@ async function loadData() {
 }
 
 let mounted = null;
-function paint() {
+// refresh: the page is already on screen, only fresher data arrived. Replace what
+// changed (patch keeps focus, open details and scroll) and leave the composer alone.
+function paint({refresh = false} = {}) {
   if (state.session.user && location.pathname === '/') history.replaceState({}, '', '/send' + location.search);
   if (mounted && mounted !== route()) { composer.unmount(); mounted = null; }
   shell();
@@ -390,7 +393,8 @@ function paint() {
   else if (r === '/admin' && state.session.admin) html = adminPage();
   else if (r === '/simulator' && state.session.simulator) html = simulatorPage();
   else html = '<div class="page"><h1>VERKEERD ADRES.</h1><a href="/" data-route class="button">Naar het begin</a></div>';
-  $('#main').innerHTML = html;
+  if (refresh && user && r === '/send' && mounted === '/send') { composer.refreshRecipients(); return; }
+  if (refresh) patch('#main', html); else $('#main').innerHTML = html;
   document.body.dataset.page = r === '/handleiding' ? 'handleiding' : user ? r.slice(1) || 'home' : 'public';
   document.title = TITLES[r] || 'PostFax';
   if (user && r === '/send') { composer.mount($('#composer-root'), composerContext); mounted = '/send'; }
@@ -412,10 +416,20 @@ async function go(url, replace = false) {
   if (target.origin !== location.origin) { location.href = url; return; }
   history[replace ? 'replaceState' : 'pushState']({}, '', target.pathname + target.search + target.hash);
   const token = ++go.token;
-  await loadData();
+  // Logged in with data already loaded: show the page at once, fresh data follows.
+  const instant = !!(state.session?.user && state.loaded);
+  if (instant) { paint(); window.scrollTo({top:0}); }
+  const done = loading();
+  try { await loadData(); } finally { done(); }
   if (token !== go.token) return;
-  paint();
-  window.scrollTo({top:0});
+  paint({refresh: instant});
+  if (!instant) window.scrollTo({top:0});
+}
+// A thin bar along the top while the server answers. It only shows when that takes a moment.
+function loading() {
+  loading.n = (loading.n || 0) + 1;
+  const timer = setTimeout(() => document.body.classList.add('loading'), 150);
+  return () => { clearTimeout(timer); if (--loading.n === 0) document.body.classList.remove('loading'); };
 }
 go.token = 0;
 
@@ -587,9 +601,11 @@ document.addEventListener('click', async event => {
   if (!handler) return;
   const isToggle = button.type === 'checkbox';
   button.disabled = true;
+  // A button that waits on the server shows it is working instead of only greying out.
+  const done = loading(), slow = setTimeout(() => button.classList.add('busy'), 150);
   try { await handler(button, event); }
   catch (e) { toast(e.message, 'error'); if (isToggle) button.checked = !button.checked; }
-  finally { if (button.isConnected) button.disabled = false; }
+  finally { clearTimeout(slow); done(); button.classList.remove('busy'); if (button.isConnected) button.disabled = false; }
 });
 document.addEventListener('input', event => {
   if (event.target.id !== 'user-search') return;
@@ -615,9 +631,10 @@ document.addEventListener('submit', async event => {
   const button = form.querySelector('button[type=submit]');
   if (button?.disabled) return;
   if (button) button.disabled = true;
+  const done = loading(), slow = setTimeout(() => button?.classList.add('busy'), 150);
   try { await handler(Object.fromEntries(new FormData(form)), form); }
   catch (e) { if (form.dataset.form === 'auth') $('#auth-error').textContent = e.message; else toast(e.message, 'error'); }
-  finally { if (button?.isConnected) button.disabled = false; }
+  finally { clearTimeout(slow); done(); button?.classList.remove('busy'); if (button?.isConnected) button.disabled = false; }
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { ticks = -1; tick(); } });
 $('#wave-dialog').addEventListener('close', async () => {
@@ -627,7 +644,7 @@ $('#wave-dialog').addEventListener('close', async () => {
 });
 $('#wave-dialog').addEventListener('click', event => { if (event.target.id === 'wave-dialog') event.target.close(); });
 $('#printed-dialog').addEventListener('click', event => { if (event.target.id === 'printed-dialog') event.target.close(); });
-window.addEventListener('popstate', async () => { try { await loadData(); paint(); } catch (e) { toast(e.message, 'error'); } });
+window.addEventListener('popstate', async () => { try { await go(location.href, true); } catch (e) { toast(e.message, 'error'); } });
 window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); deferredInstall = event; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 

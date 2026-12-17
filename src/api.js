@@ -276,13 +276,25 @@ export function createApp(service,config,simulators=new Map()) {
   app.post('/api/notifications/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE notifications SET seen=TRUE WHERE user_id=$1',[req.user.id]);res.json({ok:true});}));
   // Bitmap downloads for printers. Range requests let firmware 0.3+ fetch a message in
   // short chunks instead of holding one TLS stream open while the printer works.
+  // A printer fetches one message in several Range requests. Keep the last few files in
+  // memory so each chunk does not fetch the whole file from storage again. The database
+  // check below still runs for every chunk, so a deleted file is never served.
+  const recentFiles=new Map();
+  const fileBytes=async id=>{
+    const hit=recentFiles.get(id);
+    if(hit&&Date.now()-hit.at<300000){recentFiles.delete(id);recentFiles.set(id,hit);return hit.bytes;}
+    const bytes=await storage.get(id);
+    recentFiles.set(id,{bytes,at:Date.now()});
+    for(const key of recentFiles.keys()){if(recentFiles.size<=6)break;recentFiles.delete(key);}
+    return bytes;
+  };
   app.get('/files/:file',asyncRoute(async(req,res)=>{
     res.set('Cache-Control','no-store, private, no-transform');
     const match=/^([a-f0-9-]{36})\.bin$/.exec(req.params.file);requireThat(match,404,'Bestand niet gevonden.');
     const id=match[1];requireThat(verifySignature(config.downloadSecret,id,req.query.e,req.query.s),403,'Downloadlink ongeldig of verlopen.');
     const row=await db.one("SELECT r.* FROM renders r WHERE r.id=$1 AND NOT EXISTS(SELECT 1 FROM deletions d WHERE d.render_id=r.id) AND EXISTS(SELECT 1 FROM messages m WHERE m.render_id=r.id AND m.state IN ('authorized','dispatched','accepted','printing','uncertain','failed','pending'))",[id]);
     requireThat(row,404,'Bestand niet meer beschikbaar.');
-    const bytes=await storage.get(id),range=/^bytes=(\d+)-(\d*)$/.exec(req.get('range')||'');
+    const bytes=await fileBytes(id),range=/^bytes=(\d+)-(\d*)$/.exec(req.get('range')||'');
     res.type('application/octet-stream').set('Accept-Ranges','bytes');
     if(range){
       const start=Number(range[1]),end=Math.min(bytes.length-1,range[2]?Number(range[2]):bytes.length-1);
