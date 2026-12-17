@@ -124,6 +124,7 @@ void cmdPrint(JsonObjectConst c, const char* id) {
     xSemaphoreGive(jobsLock);
     return ack(id, false, "queue_full");
   }
+  ledBusy(180000);  // until printed or failed (cloudJobStatus); 3 min at most
   ack(id, true);
 }
 
@@ -255,6 +256,9 @@ void cloudButton(const char* press) {
   // Answer every press at once; the cloud's own reaction takes a TLS round trip.
   // Red: offline. Pink: long press (a wave to a friend). White: anything else.
   ledFlash(!online ? 0xFF0000 : !strcmp(press, "long") ? 0xFF2E88 : 0xFFFFFF, 1);
+  // Post waiting and a print press: blink at once, so the wait for the cloud reads as work.
+  // The print command keeps it going; with nothing to print it stops after 20 s.
+  if (online && strcmp(press, "long") && ledShowsMail()) ledBusy(20000);
   publishEvent(doc);
 }
 void cloudJobStatus(const String& jobId, const char* st, const char* error) {
@@ -268,7 +272,10 @@ void cloudJobStatus(const String& jobId, const char* st, const char* error) {
   if (strcmp(st, "printing")) {  // terminal: printed or failed
     xSemaphoreTake(jobsLock, portMAX_DELAY);
     setInflight(jobId, false);
+    bool more = false;
+    for (auto& j : inflightJobs) if (!j.isEmpty()) more = true;
     xSemaphoreGive(jobsLock);
+    if (!more) ledBusyEnd();  // "print all" keeps blinking until the last one is out
   }
   JsonDocument doc;
   doc["type"] = "job";

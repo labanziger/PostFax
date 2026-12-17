@@ -2,7 +2,7 @@ export const printerProfile = Object.freeze({
   profile_id: 'slip-em5820-v1', paper_width_mm: 58, printable_width_mm: 48,
   bitmap_width_px: 384, dpi: 203, rows_per_mm: 8, bytes_per_row: 48,
   max_message_length_mm: 500, max_bitmap_height_px: 3900,
-  max_bitmap_bytes: 187200, paper_feed_reserve_mm: 12.5, feed_lines: 2,
+  max_bitmap_bytes: 187200, paper_feed_reserve_mm: 25, feed_lines: 5,  // ~2 cm blank to tear off
   firmware_max_bitmap_height_px: 8000, calibrated: false,
 });
 

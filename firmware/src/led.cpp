@@ -21,6 +21,8 @@ bool tempActive = false;
 bool overlayRunning = false;  // the temporary effect came from a declared overlay
 String overlayId;             // id of the last declared overlay shown
 LedSystem sys = LedSystem::None;
+Anim busyAnim;             // blinking green while a press or a print is under way
+bool busyActive = false;
 uint32_t flashColor = 0;
 uint8_t flashLeft = 0;  // remaining on/off halves
 uint32_t flashNextMs = 0;
@@ -130,6 +132,7 @@ void ledTask(void*) {
     uint32_t out;
     xSemaphoreTake(lock, portMAX_DELAY);
     if (tempActive && tempAnim.untilMs && (int32_t)(now - tempAnim.untilMs) >= 0) tempActive = false;
+    if (busyActive && (int32_t)(now - busyAnim.untilMs) >= 0) busyActive = false;
     if (flashLeft) {
       if ((int32_t)(now - flashNextMs) >= 0) {
         flashOn = !flashOn;
@@ -139,6 +142,8 @@ void ledTask(void*) {
       out = flashOn ? flashColor : 0;
     } else if (sys != LedSystem::None) {
       out = render(systemAnim(sys), now);
+    } else if (busyActive) {
+      out = render(busyAnim, now);
     } else if (tempActive) {
       out = render(tempAnim, now);
     } else {
@@ -257,6 +262,34 @@ void ledFlash(uint32_t rgb, uint8_t times) {
   flashOn = false;
   flashNextMs = millis();
   xSemaphoreGive(lock);
+}
+
+void ledBusy(uint32_t ms) {
+  uint32_t now = millis();
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (!busyActive) {  // keep the rhythm when a press is followed by its print
+    busyAnim = Anim();
+    busyAnim.effect = Effect::Blink;
+    busyAnim.color = 0x00CC66;
+    busyAnim.periodMs = 600;
+    busyAnim.startMs = now;
+  }
+  busyAnim.untilMs = now + ms;
+  busyActive = true;
+  xSemaphoreGive(lock);
+}
+
+void ledBusyEnd() {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  busyActive = false;
+  xSemaphoreGive(lock);
+}
+
+bool ledShowsMail() {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  bool mail = baseAnim.effect == Effect::Solid && (baseAnim.color & 0xFFFFFF) == 0x00CC66;
+  xSemaphoreGive(lock);
+  return mail;
 }
 
 void ledDescribe(JsonObject out) {

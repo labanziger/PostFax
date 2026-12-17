@@ -24,5 +24,11 @@ bool ledApply(JsonObjectConst cmd, String& err);
 // ends one the server started earlier.
 void ledDeclare(JsonObjectConst base, JsonObjectConst overlay, int32_t leftMs);
 void ledFlash(uint32_t rgb, uint8_t times = 1);
+// Busy: green blinking from a press until the print is out. Local, so it starts at once
+// instead of a poll later. It ends by itself after `ms`, or with ledBusyEnd().
+void ledBusy(uint32_t ms);
+void ledBusyEnd();
+// The cloud's light says post is waiting (solid green).
+bool ledShowsMail();
 // Current base effect as JSON (for the state message), plus the last declared overlay id.
 void ledDescribe(JsonObject out);

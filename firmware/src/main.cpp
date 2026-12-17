@@ -61,7 +61,7 @@ void printSetupSlip() {
               "Apparaat: " + settings.deviceId + "\n"
               "Firmware: " SLIP_FW_VERSION " (" SLIP_BOARD ")\n";
   job->qr = "WIFI:T:WPA;S:" + apName + ";P:" + apPassword + ";;";
-  job->feed = 4;
+  job->feed = 6;  // room to tear it off
   printerEnqueue(job);
 }
 

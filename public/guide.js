@@ -12,7 +12,7 @@ const GAP_MS = 350, LONG_MS = 1500, PORTAL_MS = 5000;
 export const LEDS = [
   {group:'gewoon', color:'', effect:'off', word:'uit', label:'Niets te doen'},
   {group:'gewoon', color:'#00CC66', effect:'solid', word:'brandt', label:'Post wacht', short:true, help:'Druk 1× om te printen.'},
-  {group:'gewoon', color:'#00CC66', effect:'breathe', word:'ademt', label:'Aan het printen', short:true},
+  {group:'gewoon', color:'#00CC66', effect:'blink', word:'knippert', label:'Bezig met printen', short:true, help:'Meteen na je druk, tot de bon eruit is.'},
   {group:'gewoon', color:'#FF2E88', effect:'breathe', word:'ademt', label:'Iemand zwaait', short:true, help:'Druk 1× om terug te zwaaien. Na 3 minuten gaat hij uit.'},
   {group:'instellen', color:'#0040FF', effect:'breathe', word:'ademt', label:'Hotspot open', short:true, help:'Verbind je telefoon met Slip-XXXX.'},
   {group:'instellen', color:'#FFFFFF', effect:'breathe', word:'ademt', label:'Wacht op koppeling', short:true, help:'Koppel hem met de code van de bon.'},
@@ -211,7 +211,7 @@ function feed(box, markup) {
   const paper = box.querySelector('.hg-paper');
   paper.innerHTML = markup;
   paper.classList.remove('feed'); void paper.offsetWidth; paper.classList.add('feed');
-  setLed(box, ledOf('Aan het printen'));
+  setLed(box, ledOf('Bezig met printen'));
   setTimeout(() => { if (box.isConnected) restLed(box); }, 1600);
 }
 function refill(box) {

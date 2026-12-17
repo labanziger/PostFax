@@ -116,7 +116,8 @@ TaskHandle_t printerTaskHandle = nullptr;
 // (`chunk`, or the second buffer of the M6 prefetch).
 const char* fetchChunk(uint8_t* into, const String& url, size_t start, size_t length, size_t total) {
   const char* err = "download_failed";
-  for (int attempt = 1; attempt <= 3; ++attempt) {
+  // Five tries: a chunk that fails after earlier ones printed leaves half a slip on paper.
+  for (int attempt = 1; attempt <= 5; ++attempt) {
     if (attempt > 1) {
       logf('w', "Download %u-%u mislukt (%s), poging %d.", (unsigned)start, (unsigned)(start + length), err, attempt);
       delay(1500 * (attempt - 1));

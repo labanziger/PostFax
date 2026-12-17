@@ -1,5 +1,12 @@
 # Slip / PostFax HTTPS firmware 0.5.0
 
+## What changed in 0.6.0
+
+- **The light shows the printer is busy.** A print press while post is waiting (solid green) starts a green blink at once, before the cloud answers. A print command keeps it blinking until the last job is printed or failed. With nothing to print it stops after 20 s. The blink is local and sits under the system lights (no Wi-Fi, hotspot, no cloud, update).
+- **Five download tries per chunk** instead of three. A chunk that failed after earlier chunks printed left half a slip (`download_incomplete`).
+- **The setup slip feeds 6 lines** so it tears off cleanly. Cloud prints get their feed from the server (`feed_lines`, now 5).
+- No protocol changes: no new exchange keys or event types.
+
 ## What changed in 0.5.0
 
 Built for C3 and S3; **not run on hardware yet** (neither is 0.4.0). Debugging from a distance; nothing changes in how the printer prints or talks to the server. `logs` keeps its shape (`m`, `l`, `t`, levels i/w/e), so the live server accepts it like before.

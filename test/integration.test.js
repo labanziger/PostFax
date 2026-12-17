@@ -66,7 +66,7 @@ test('Werkelijke HTTP → PostgreSQL → HTTPS-polling → bitmapdownload → Sl
     await until(()=>simB.led==='solid','groene post-led');
     const r=await fetch(config.publicUrl+first.render.preview_url);assert.equal(r.status,401);
     await simB.control('short');await waitPrinted(first.id);assert.equal((await row(second.id)).state,'pending');
-    const command=simB.commands.find(c=>c.type==='print'&&c.job_id===simB.printed[0].job_id);assert.equal(command.feed_lines,2);
+    const command=simB.commands.find(c=>c.type==='print'&&c.job_id===simB.printed[0].job_id);assert.equal(command.feed_lines,5);
     await runtime.service.clean();assert.equal((await row(first.id)).render_id,null);await assert.rejects(()=>access(runtime.storage.location(first.render.id,'bin')));
     const signed=await runtime.db.one('SELECT payload FROM commands WHERE job_id=$1',[simB.printed[0].job_id]);assert.equal(signed.payload.bitmap,undefined);
     await simB.control('short');await waitPrinted(second.id);
