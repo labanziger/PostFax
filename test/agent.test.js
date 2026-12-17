@@ -122,6 +122,12 @@ test('Command-line access: keys, logs, watch and over-the-air updates',{timeout:
     const failing=await bearer(token,'/api/admin/ota',{device_id:sim.id,release_id:second.id});
     await until(async()=>(await bearer(token,`/api/admin/devices/${sim.id}`)).ota_history.find(o=>o.id===failing.deployment_id)?.state==='rolled_back','rolled back');
     assert.equal((await bearer(token,`/api/admin/devices/${sim.id}`)).fw,'0.9.0-test');
+    // Reinstalling the running version: the printer comes back on that version, but it
+    // reported a rollback in the same poll, so the update did not pass.
+    await idle();await sim.control('ota_rollback');
+    const same=await bearer(token,'/api/admin/ota',{device_id:sim.id,release_id:first.id,force:true});
+    await until(async()=>['rolled_back','success'].includes((await bearer(token,`/api/admin/devices/${sim.id}`)).ota_history.find(o=>o.id===same.deployment_id)?.state),'forced reinstall ended');
+    assert.equal((await bearer(token,`/api/admin/devices/${sim.id}`)).ota_history.find(o=>o.id===same.deployment_id).state,'rolled_back');
   });
 
   await t.test('scripts/pfx.js: devices, ping --wait, ota follow and a revoked key',async()=>{

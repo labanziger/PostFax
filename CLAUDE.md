@@ -46,6 +46,7 @@ Exit codes: 0 ok, 1 failed or timed out, 2 usage or access, 3 server unreachable
   - Add no new top-level exchange keys and no new event types unless the live server accepts them. New fields inside `state` are fine.
   - Log lines go through `logf()` into `logs`, with levels i, w and e only.
 - **An update that never reaches the server rolls back by itself.** `pfx ota` then reports `rolled_back`.
+  - Firmware 0.2–0.4 sends `success` only at the start after the update. Until then the server counts "came back on the new version, no rollback in the same poll" as success (`confirmOta` in `src/service.js`).
   - Give every build a new version.
   - The printer refuses the version it already runs unless you pass `--force`.
 - **Vercel deploys a push to `main` only if the repo owner wrote the commit, while the repo is private.** `pfx health` shows which commit is live.

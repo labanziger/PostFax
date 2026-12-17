@@ -48,6 +48,7 @@ export class DevPrinter extends HttpsSlipSimulator {
         if(this.rebootNext&&!this.pending.some(event=>event.type==='ack')){
           this.rebootNext=false;this.resetReason=3;this.reboot();this.token=null;this.pending=[];this.logs=[];
           this.say('i',`Opgestart: firmware ${this.fw} (proefprinter), na herstart op verzoek.`);
+          this.reportStored();
         }
         if(this.pending.length||response.commands.length||this.otaReboot||this.rebootNext)wait=200;
         else wait=Math.min(response.next_poll_ms,this.config.devPollMs||3000);
@@ -93,9 +94,11 @@ export class DevPrinter extends HttpsSlipSimulator {
     }catch(error){this.event({type:'job',job_id:job,status:'failed',error:['download_failed','download_incomplete'].includes(error.message)?error.message:'download_failed'});}
     finally{this.busy=false;}
   }
-  // A firmware update as the firmware does it: download, check size and sha256, report
-  // "rebooting", restart and report success. control('ota_rollback') makes the next one
-  // roll back instead, like new firmware that fails its trial.
+  // A firmware update as firmware 0.2–0.4 does it: download, check size and sha256, report
+  // "rebooting" and restart. The new build confirms itself once it reaches the cloud but
+  // reports "success" only at the start after that; the server infers it sooner
+  // (confirmOta). control('ota_rollback') makes the next one fail its trial instead,
+  // which is reported right after the restart.
   async ota(command){
     const refuse=error=>{this.event({type:'ack',cmd_id:command.id,ok:false,error});this.say('w',`Update geweigerd: ${error}.`);};
     if(command.board!==this.board)return refuse('board_mismatch');
@@ -121,8 +124,14 @@ export class DevPrinter extends HttpsSlipSimulator {
     await this.save();
     this.resetReason=3;this.reboot();this.token=null;this.pending=[];this.logs=[];
     this.say('i',`Opgestart: firmware ${this.fw} (proefprinter).`);
-    if(rollback)this.say('e',`Firmware ${version} kwam niet door de proefstart; terug naar ${this.fw}.`);
-    this.event({type:'ota',status:rollback?'rolled_back':'success',version,board:this.board});
+    this.reportStored();
+    if(rollback){this.say('e',`Firmware ${version} kwam niet door de proefstart; terug naar ${this.fw}.`);this.event({type:'ota',status:'rolled_back',version,board:this.board});}
+    else this.stored={status:'success',version};
+  }
+  // The report the firmware keeps in flash and sends when it next starts.
+  reportStored(){
+    if(!this.stored)return;
+    this.event({type:'ota',status:this.stored.status,version:this.stored.version,board:this.board});this.stored=null;
   }
   // A printed claim slip links to /claim; the page offers it as a button.
   claimUrl(raw,height){

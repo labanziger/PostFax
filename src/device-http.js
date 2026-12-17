@@ -107,6 +107,8 @@ export class DeviceHttpService {
         }else await this.service.receive(id,'event',event,false,{httpBootId:data.boot_id,eventKey});
         acknowledged.push({boot_id:origin,seq:event.seq});
       }
+      // After the events, so a rollback reported in this poll wins.
+      await this.service.confirmOta(id,data.state);
       if(request)await this.service.issueClaim(id,'auto');
       const commands=request?(await this.service.dispatchCandidates(id,data.boot_id)).map(command=>command.payload):[];
       // Best-effort immediate deletion; durable delete records remain on failure.

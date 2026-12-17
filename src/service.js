@@ -284,6 +284,16 @@ export class PostFaxService {
   }
   async activeJob(tx,deviceId){return tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('authorized','dispatched','accepted','printing') LIMIT 1",[deviceId]);}
   async otaRunning(tx,deviceId){return tx.one("SELECT id FROM ota_deployments WHERE device_id=$1 AND state NOT IN ('success','rolled_back','failed','uncertain')",[deviceId]);}
+  // Firmware (0.2–0.4) confirms an update once it reaches the cloud, but only reports
+  // "success" at its next start. A printer that restarted after receiving the update and
+  // now runs that version, with no rollback reported in the same poll, passed its trial.
+  async confirmOta(deviceId,state) {
+    if(!state?.fw)return;
+    const pending=await this.db.one("SELECT o.id,r.version FROM ota_deployments o JOIN releases r ON r.id=o.release_id JOIN commands c ON c.id=o.command_id JOIN devices d ON d.id=o.device_id WHERE o.device_id=$1 AND o.state NOT IN ('success','rolled_back','failed') AND c.sent_at IS NOT NULL AND d.connected_at>c.sent_at AND r.version=$2 AND r.board=$3 ORDER BY o.created_at DESC LIMIT 1",[deviceId,String(state.fw),String(state.board||'')]);
+    if(!pending)return;
+    const done=await this.db.one("UPDATE ota_deployments SET state='success',error=NULL WHERE id=$1 AND state NOT IN ('success','rolled_back','failed') RETURNING id",[pending.id]);
+    if(done)this.log(deviceId,'info',`Firmware-update ${pending.version}: draait na de herstart en is verbonden (geslaagd).`);
+  }
   // Release pending personal mail: 'short' = oldest, 'double'/'all' = everything waiting.
   async release(tx,device,mode,source) {
     if(!deviceReady(device)){this.log(device.id,'warn',`${source}: niet geprint, printer is ${!deviceAvailable(device)?'offline':device.state.paper==='out'?'zonder papier':'bezig'}.`);return 0;}
