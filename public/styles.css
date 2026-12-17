@@ -543,7 +543,7 @@ dialog.sheet{max-width:560px;padding:16px 16px calc(16px + env(safe-area-inset-b
 /* ---------- speed: the footer stays down, waiting shows ---------- */
 body{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 #main{flex:1 0 auto}
-body.loading::before{content:'';position:fixed;top:0;left:0;right:0;height:4px;z-index:200;background:repeating-linear-gradient(90deg,var(--red) 0 22px,transparent 22px 34px) 0 0/68px 4px;animation:feedBar .5s linear infinite}
+body.net-wait::before{content:'';position:fixed;top:0;left:0;right:0;height:4px;z-index:200;background:repeating-linear-gradient(90deg,var(--red) 0 22px,transparent 22px 34px) 0 0/68px 4px;animation:feedBar .5s linear infinite}
 @keyframes feedBar{to{background-position:68px 0}}
 .busy,.busy:disabled{cursor:progress;opacity:1;background-image:repeating-linear-gradient(-45deg,#80808000 0 7px,#80808055 7px 14px);background-size:20px 20px;animation:busyStripes .45s linear infinite}
 @keyframes busyStripes{to{background-position:20px 0}}

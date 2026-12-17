@@ -428,8 +428,8 @@ async function go(url, replace = false) {
 // A thin bar along the top while the server answers. It only shows when that takes a moment.
 function loading() {
   loading.n = (loading.n || 0) + 1;
-  const timer = setTimeout(() => document.body.classList.add('loading'), 150);
-  return () => { clearTimeout(timer); if (--loading.n === 0) document.body.classList.remove('loading'); };
+  const timer = setTimeout(() => document.body.classList.add('net-wait'), 150);
+  return () => { clearTimeout(timer); if (--loading.n === 0) document.body.classList.remove('net-wait'); };
 }
 go.token = 0;
 
