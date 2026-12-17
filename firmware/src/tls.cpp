@@ -34,6 +34,25 @@ TlsLock::~TlsLock() {
   if (ok) xSemaphoreGive(tlsMutex());
 }
 
+size_t tlsReadFully(Client& client, uint8_t* buf, size_t len, uint32_t stallMs) {
+  size_t got = 0;
+  uint32_t last = millis();
+  while (got < len) {
+    int avail = client.available();
+    if (avail > 0) {
+      int n = client.read(buf + got, min((size_t)avail, len - got));
+      if (n > 0) {
+        got += n;
+        last = millis();
+        continue;
+      }
+    }
+    if (avail < 0 || !client.connected() || millis() - last >= stallMs) break;
+    delay(2);
+  }
+  return got;
+}
+
 bool tlsAllowedUrl(const String& url) {
   // Portal edits happen on the main task while a download uses another task.
   // Read the canonical origin under the transport lock, never a mutable String.

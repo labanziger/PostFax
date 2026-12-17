@@ -150,9 +150,8 @@ const char* fetchChunk(uint8_t* into, const String& url, size_t start, size_t le
     if (good && code == 200 && start) {
       // Range ignored (an older server or a proxy): skip to our chunk. Slower, still correct.
       WiFiClient* skip = http.getStreamPtr();
-      skip->setTimeout(15000);
       for (size_t left = start; left && good;) {
-        size_t n = skip->readBytes(into, min(left, sizeof chunk));
+        size_t n = tlsReadFully(*skip, into, min(left, sizeof chunk), 15000);
         good = n > 0;
         left -= n;
       }
@@ -165,12 +164,11 @@ const char* fetchChunk(uint8_t* into, const String& url, size_t start, size_t le
       if (code == 403 || code == 404) return err;  // link expired or mail withdrawn: no point retrying
       continue;
     }
-    WiFiClient* stream = http.getStreamPtr();
-    stream->setTimeout(15000);
-    size_t got = stream->readBytes(into, length);
+    size_t got = tlsReadFully(*http.getStreamPtr(), into, length, 15000);
     http.end();
     if (got == length) return nullptr;
     err = "download_incomplete";
+    logf('w', "Download %u-%u: %u van %u bytes binnen.", (unsigned)start, (unsigned)(start + length), (unsigned)got, (unsigned)length);
   }
   return err;
 }

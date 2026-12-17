@@ -149,13 +149,17 @@ const char* otaRun(const String& url, const String& sha256, uint32_t size, const
 #endif
 
   WiFiClient* stream = http.getStreamPtr();
-  stream->setTimeout(20000);
   static uint8_t buf[2048];
   int remaining = len;
   const char* err = nullptr;
   while (remaining > 0) {
-    size_t n = stream->readBytes(buf, min(remaining, (int)sizeof buf));
-    if (n == 0) { err = "download_incomplete"; break; }
+    size_t want = min(remaining, (int)sizeof buf);
+    size_t n = tlsReadFully(*stream, buf, want, 20000);
+    if (n == 0) {
+      err = "download_incomplete";
+      logf('w', "Firmware-download gestopt na %u van %u bytes.", (unsigned)(len - remaining), (unsigned)len);
+      break;
+    }
 #if MBEDTLS_VERSION_NUMBER >= 0x03000000
     mbedtls_sha256_update(&ctx, buf, n);
 #else

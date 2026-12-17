@@ -1,5 +1,11 @@
 # Slip / PostFax HTTPS firmware 0.5.0
 
+## What changed in 0.6.1
+
+- **Downloads survive a pause.** Firmware updates and slip chunks failed with `download_incomplete` whenever the stream paused for 1 s, which weak Wi-Fi does often. Arduino core 2.0's `WiFiClientSecure::setTimeout(seconds)` sets only its own timeout, never `Stream`'s, and `Stream::readBytes` gives up after `Stream`'s default 1 s. Both paths now use `tlsReadFully()`, which reads whole blocks and waits up to 15 s (chunks) or 20 s (OTA) without a byte before giving up. The old code also read one byte per call, so downloads are faster too.
+- A broken download now logs how many bytes did arrive.
+- 0.6.0 was never installed: its OTA hit this same bug.
+
 ## What changed in 0.6.0
 
 - **The light shows the printer is busy.** A print press while post is waiting (solid green) starts a green blink at once, before the cloud answers. A print command keeps it blinking until the last job is printed or failed. With nothing to print it stops after 20 s. The blink is local and sits under the system lights (no Wi-Fi, hotspot, no cloud, update).
