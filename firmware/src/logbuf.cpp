@@ -103,8 +103,8 @@ bool IRAM_ATTR codeAddress(uint32_t a) {
 
 void IRAM_ATTR copyPanicText(char* out, size_t size, const char* in) {
   size_t i = 0;
-  // A string in flash is readable only while the flash cache is on.
-  if (in && (readable(in) || spi_flash_cache_enabled()))
+  // A string in flash is readable only while the flash cache is on; anything else is not read.
+  if (in && (readable(in) || (esp_ptr_in_drom(in) && spi_flash_cache_enabled())))
     for (; i + 1 < size && in[i]; ++i) out[i] = in[i];
   for (; i < size; ++i) out[i] = 0;
 }
@@ -161,7 +161,11 @@ void IRAM_ATTR recordCrash(const panic_info_t* info) {
 // Linked in with -Wl,--wrap=esp_panic_handler: note the crash, then let ESP-IDF print and restart.
 extern "C" void __real_esp_panic_handler(panic_info_t* info);
 extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t* info) {
-  if (info) recordCrash(info);
+  static bool recorded = false;  // if recording itself faults, the second panic goes straight through
+  if (info && !recorded) {
+    recorded = true;
+    recordCrash(info);
+  }
   __real_esp_panic_handler(info);
 }
 

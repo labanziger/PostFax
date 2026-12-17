@@ -9,6 +9,12 @@ Built for C3 and S3; **not run on hardware yet** (neither is 0.4.0). Debugging f
 - **Lines that only went to USB serial now reach the log:** the loop watchdog's restart, a restart on request, a factory reset with the button, settings saved and Wi-Fi joined through the hotspot, the hotspot giving up, and the OTA trial (start n of 3, confirmed, rolled back).
 - The loop watchdog's task has 4 KB of stack instead of 2 KB, because it now logs. A log line waits at most 250 ms for the ring's lock, so the watchdog can always restart the board.
 
+Good to know:
+
+- **Redeploy the server first.** The live server (c6b4971) refuses `logs`; the firmware then sends no log lines for an hour. Nothing from the ring or a crash report arrives until a server with device logs runs.
+- **A rollback to 0.4 or older empties the ring**, because those builds use that RTC memory as heap. Between 0.5 builds the lines survive, and the crash lines name the build that crashed.
+- **The ELF files stay on the machine that built them** (`firmware/artifacts/` is not in git). Keep them, or rebuild the exact commit, to decode a crash later.
+
 The first board test, on Lucas's own C3 with USB in reach: install 0.5.0 by OTA, then `pfx do <printer> reboot --yes --wait` and `pfx logs <printer>`. The line "Herstart op verzoek." should arrive after the restart as "(voor herstart) Herstart op verzoek.".
 
 ## What changed in 0.4.0

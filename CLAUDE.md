@@ -35,7 +35,7 @@ To name a printer, use part of its id, its name, or its owner's username.
    - Bump `version` in `firmware/platformio.ini`.
    - Run `pfx ship <printer> --yes`. It builds, uploads, installs and follows the update until the printer runs the new version or rolls back.
    - `pfx ota <printer> <file.bin|version|latest> --yes` installs firmware you already built.
-   - `ship` keeps the build's ELF as `firmware/artifacts/postfax-<version>-<board>.elf`. `pfx crash` needs the ELF of exactly the build that crashed, which is one more reason never to reuse a version.
+   - `ship` keeps the build's ELF as `firmware/artifacts/postfax-<version>-<board>.elf`. `pfx crash` needs the ELF of exactly the build that crashed, which is one more reason never to reuse a version. `firmware/artifacts/` is not in git, so the ELF exists only on the machine that built it.
 
 Exit codes: 0 ok, 1 failed or timed out, 2 usage or access, 3 server unreachable. Add `--json` for machine-readable output.
 
