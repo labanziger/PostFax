@@ -203,7 +203,8 @@ function colorWarning(hex) {
   return near ? {text:`Lijkt op ${near[1]}: dat betekent ook ${near[2]}. Je kunt hem gewoon kiezen, maar dan is het lastiger te zien wat er aan de hand is.`} : null;
 }
 const swatchName = hex => MAIL_COLORS.find(([c]) => c === hex)?.[1];
-const BRIGHTNESS = [[24,'Zacht'], [64,'Rustig'], [128,'Normaal'], [255,'Fel']];
+let brightTimer;
+const percent = v => `${Math.round(v / 255 * 100)}%`;
 const hotspotName = d => `Slip-${String(d.id).slice(-4).toUpperCase()}`;
 const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const wifiWord = rssi => rssi == null ? '—' : rssi > -67 ? 'Goed' : rssi > -80 ? 'Matig' : 'Zwak';
@@ -268,8 +269,10 @@ function settingsPanel(d) {
   const onPrinter = offline ? '<span class="chip">Kan alleen als de printer online is</span>' : '';
   return `<section class="panel settings" aria-labelledby="set-${d.id}"><h2 id="set-${d.id}">INSTELLINGEN.</h2>
     <div class="set-group"><h3>Licht</h3>
-      <div class="set-row"><div class="set-label"><strong>Helderheid</strong><span class="small-copy muted">Hoe fel de led brandt. ${onPrinter}</span></div>
-        <div class="seg" role="group" aria-label="Helderheid">${BRIGHTNESS.map(([v, label]) => `<button type="button" class="seg-btn ${Math.abs(level - v) === Math.min(...BRIGHTNESS.map(([b]) => Math.abs(level - b))) ? 'on' : ''}" data-action="setting" data-id="${d.id}" data-key="led_max" data-value="${v}" ${offline ? 'disabled' : ''}><span class="led-dot" style="--led:${color};opacity:${Math.max(.25, v / 255)}"></span>${label}</button>`).join('')}</div></div>
+      <div class="set-row"><div class="set-label"><strong>Helderheid</strong><span class="small-copy muted">Voor alle lichtjes van de printer, ook die van de hotspot, een storing of een zwaai. ${onPrinter}</span></div>
+        <div class="bright"><span class="led-dot" id="bright-dot-${d.id}" style="--led:${color};opacity:${Math.max(.2, level / 255)}"></span>
+          <input type="range" class="range" min="8" max="255" step="1" value="${level}" data-led-max data-id="${d.id}" aria-label="Helderheid" aria-valuetext="${percent(level)}" style="--fill:${(level - 8) / 247 * 100}%" ${offline ? 'disabled' : ''}>
+          <output id="bright-out-${d.id}">${percent(level)}</output></div></div>
       <div class="set-row"><div class="set-label"><strong>Kleur als er post wacht</strong><span class="small-copy muted">Kies een snelle kleur of tik op Eigen kleur. Op de led kan een kleur iets anders uitvallen dan op je scherm.</span></div>
         <div class="color-pick"><div class="swatches" role="radiogroup" aria-label="Kleur">${MAIL_COLORS.map(([c, label]) => `<button type="button" role="radio" aria-checked="${c === color}" class="swatch ${c === color ? 'on' : ''}" style="--sw:${c}" data-action="setting" data-id="${d.id}" data-key="mail_color" data-value="${c}"><span></span>${label}</button>`).join('')}
           <label class="swatch custom ${swatchName(color) ? '' : 'on'}" style="--sw:${color}"><span></span>${swatchName(color) ? 'Eigen kleur' : `Eigen kleur <code>${color}</code>`}<input type="color" value="${color.toLowerCase()}" data-mail-color data-id="${d.id}" aria-label="Kies een eigen kleur"></label></div>
@@ -317,7 +320,7 @@ function deviceFacts(d) {
   const i = d.info || {}, set = settingsOf(d);
   return [['Naam', d.name], ['Printer-id', d.id], ['Firmware', d.fw || '?'], ['Board', d.board || '?'], ['Wifi', d.ssid ? `${d.ssid} (${d.rssi ?? '?'} dBm)` : '—'], ['IP-adres', i.ip || '—'], ['MAC', i.mac || '—'],
     ['Aan sinds', uptime(i.uptime_ms)], ['Laatste herstart', i.reset_label || '—'], ['Vrij geheugen', i.free_heap ? `${Math.round(i.free_heap / 1024)} kB` : '—'], ['Laatst gezien', stamp(d.state_at)], ['Gekoppeld sinds', stamp(i.created_at)],
-    ['Helderheid', set.led_max ?? '—'], ['Zuinig printen', set.power_save ? 'aan' : 'uit'], ['Hotspot', hotspotName(d)]];
+    ['Helderheid', set.led_max == null ? '—' : `${percent(set.led_max)} (${set.led_max})`], ['Zuinig printen', set.power_save ? 'aan' : 'uit'], ['Hotspot', hotspotName(d)]];
 }
 function toolsPanel(d) {
   const off = d.online ? '' : 'disabled';
@@ -801,10 +804,18 @@ document.addEventListener('click', async event => {
 });
 document.addEventListener('input', event => {
   const el = event.target;
+  if (el.dataset.ledMax !== undefined) {
+    const v = Number(el.value), id = CSS.escape(el.dataset.id);
+    el.style.setProperty('--fill', `${(v - 8) / 247 * 100}%`); el.setAttribute('aria-valuetext', percent(v));
+    const out = $(`#bright-out-${id}`), dot = $(`#bright-dot-${id}`);
+    if (out) out.textContent = percent(v);
+    if (dot) dot.style.opacity = Math.max(.2, v / 255);
+    return;
+  }
   if (el.dataset.mailColor !== undefined) {
     // Preview while the picker is open; the change event saves it.
     const hex = el.value.toUpperCase(), label = el.closest('.swatch');
-    label.style.setProperty('--sw', hex);
+    label.style.setProperty('--sw', hex); label.classList.add('on');
     const warn = $(`#color-warn-${CSS.escape(el.dataset.id)}`);
     if (warn) warn.textContent = colorWarning(hex)?.text || '';
     return;
@@ -825,6 +836,14 @@ document.addEventListener('change', async event => {
       q[el.dataset.quiet] = Number(el.value);
       if (q.from === q.to) throw new Error('Kies een begin- en eindtijd die verschillen.');
       el.blur(); await saveSetting(d.id, {quiet:{on:true, from:q.from ?? 1380, to:q.to ?? 420}});
+    }
+    if (el.dataset.ledMax !== undefined) {
+      // Arrow keys fire a change per step: send only the value it settles on.
+      clearTimeout(brightTimer);
+      brightTimer = setTimeout(async () => {
+        try { el.blur(); await saveSetting(el.dataset.id, {led_max: Number(el.value)}); }
+        catch (e) { toast(e.message, 'error'); patch('#printer-devices', devicesHtml()); }
+      }, 500);
     }
     if (el.dataset.mailColor !== undefined) {
       const hex = el.value.toUpperCase(), warn = colorWarning(hex);

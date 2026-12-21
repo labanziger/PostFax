@@ -657,8 +657,18 @@ button.sent-thumb:hover{transform:rotate(0) scale(1.04)}
 .swatch.custom{position:relative;cursor:pointer;background:#fffdf6}
 .swatch.custom::before{content:"";position:absolute;inset:-1.5px;border-radius:999px;padding:1.5px;background:conic-gradient(#ff5b5b,#ffd23f,#3fdc7a,#3fc8ff,#a26bff,#ff5bb5,#ff5b5b);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;pointer-events:none}
 .swatch.custom.on{background:var(--ink);color:var(--cream)}
+.swatch.custom:not(.on) span{background:conic-gradient(#ff5b5b,#ffd23f,#3fdc7a,#3fc8ff,#a26bff,#ff5bb5,#ff5b5b);box-shadow:none}
 .swatch.custom code{font-size:.75rem;opacity:.8;background:none;color:inherit;padding:0}
 .swatch.custom input[type=color]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;padding:0}
 .swatch.custom:focus-within{outline:2px solid var(--blue);outline-offset:2px}
 .color-warn{margin:0;color:#8a4b00;min-height:0}
 .color-warn:empty{display:none}
+
+/* Brightness: one slider for every light */
+.bright{display:flex;align-items:center;gap:12px}
+.bright output{font-weight:800;min-width:3.2em;text-align:right;font-variant-numeric:tabular-nums}
+.range{flex:1;appearance:none;-webkit-appearance:none;height:14px;border:1.5px solid var(--ink);border-radius:999px;background:linear-gradient(90deg,var(--ink) var(--fill,50%),#fffdf6 var(--fill,50%));cursor:pointer}
+.range::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;border-radius:50%;background:var(--yellow,#ffd23f);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink)}
+.range::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:var(--yellow,#ffd23f);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink)}
+.range:focus-visible{outline:2px solid var(--blue);outline-offset:4px}
+.range:disabled{opacity:.45;cursor:not-allowed}
