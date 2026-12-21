@@ -14,7 +14,7 @@ import { DatabaseSessionStore } from './db.js';
 import { passwordHash,passwordMatches,secret,hash,signature,verifySignature,cleanUser,requireThat,AppError } from './security.js';
 import { printerProfile } from './profile.js';
 import { decodeImage,calibrationRaster } from './raster.js';
-import { deviceAvailable,deviceReady,resetReasons } from './service.js';
+import { deviceAvailable,deviceReady,resetReasons,mailColor,quietNow } from './service.js';
 import { productionProblems } from './config.js';
 import { DevPrinter } from './dev-printer.js';
 import {deviceHttpRouter} from './device-http.js';
@@ -31,6 +31,7 @@ const asyncRoute=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(nex
 const limiter=(max,windowMs=60000)=>rateLimit({windowMs,limit:max,standardHeaders:'draft-8',legacyHeaders:false,message:{error:'Even rustig aan. Probeer het zo opnieuw.'}});
 const BOARDS={5:'lolin_c3_mini',9:'lolin_s3_mini'};
 const INVITE_ALPHABET='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const clockText=minutes=>`${String(Math.floor(minutes/60)).padStart(2,'0')}:${String(minutes%60).padStart(2,'0')}`;
 
 // Firmware 0.3+ embeds "POSTFAX-FW|<version>|<board>|"; the ESP image header names the chip.
 export function inspectFirmware(bytes){
@@ -96,12 +97,24 @@ export function createApp(service,config,simulators=new Map()) {
     requireThat(d,404,'Printer niet gevonden.');return d;
   };
   const publicDevice=d=>({id:d.id,name:d.name,online:deviceAvailable(d),ready:deviceReady(d),paper:d.state.paper||'unknown',printer:d.state.printer||'unknown',fw:d.state.fw||null,board:d.state.board||null,rssi:d.state.rssi??null,ssid:d.state.ssid||null,state_at:Number(d.state_at),desired_led:d.desired_led,designated:d.designated,auto_print:!!d.auto_print});
+  // What the owner sees and sets on the printer page. Brightness and heat live on the printer
+  // (state.settings, as it last reported them); the rest is kept by the server (prefs).
+  const ownerView=d=>{
+    const s=d.state||{},set=s.settings||{},prefs=d.prefs||{},heat=set.heat||{};
+    return {
+      settings:{led_max:Number.isInteger(set.led_max)?set.led_max:null,power_save:!!(heat.enabled&&Number(heat.dots)<=3),
+        mail_color:mailColor(prefs.mail_color)||'#00CC66',mail_effect:prefs.mail_effect==='breathe'?'breathe':'solid',
+        quiet:{on:!!prefs.quiet?.on,from:prefs.quiet?.from??1380,to:prefs.quiet?.to??420},wave_to:prefs.wave_to||null},
+      quiet_now:quietNow(prefs),
+      info:{mac:s.mac||null,ip:s.ip||null,chip:s.chip||null,uptime_ms:s.uptime_ms??null,free_heap:s.free_heap??null,reset_label:resetReasons[s.reset_reason]??null,connected_at:Number(d.connected_at||0),created_at:Number(d.created_at||0)},
+    };
+  };
   const queueOf=deviceId=>db.rows("SELECT m.id,m.state,m.height,m.created_at,m.error,m.attempts,u.username AS sender,u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.device_id=$1 AND m.kind='personal' AND m.state NOT IN ('printed','discarded') ORDER BY m.position",[deviceId]);
   const numbers=(row,...keys)=>{for(const key of keys)if(row[key]!=null)row[key]=Number(row[key]);return row;};
   const logsOf=(deviceId,limit=20,before=null)=>db.rows(`SELECT id,at,source,level,message FROM device_logs WHERE device_id=$1${before?' AND id<$3':''} ORDER BY id DESC LIMIT $2`,before?[deviceId,limit,before]:[deviceId,limit]).catch(()=>[]);
   const myDevices=async userId=>{
     const rows=await db.rows('SELECT * FROM devices WHERE owner_id=$1 ORDER BY designated DESC,created_at',[userId]),result=[];
-    for(const d of rows){const queue=await queueOf(d.id);result.push({...publicDevice(d),pending:queue.length,queue,logs:await logsOf(d.id,15)});}
+    for(const d of rows){const queue=await queueOf(d.id);result.push({...publicDevice(d),...ownerView(d),pending:queue.length,queue,logs:await logsOf(d.id,15)});}
     return result;
   };
   // Printers without an owner that talked to the cloud in the last 15 minutes.
@@ -237,6 +250,53 @@ export function createApp(service,config,simulators=new Map()) {
     });
     res.json(result);
   }));
+  // Printer settings for its owner. Brightness and power-saving printing go to the printer as
+  // one `config` command; colour, night rest and the long-press friend are kept here.
+  const hhmm=z.number().int().min(0).max(1439);
+  app.post('/api/devices/:id/settings',auth,requestLimiter(30),asyncRoute(async(req,res)=>{
+    const d=await owned(req),data=z.object({
+      led_max:z.number().int().min(8).max(255).optional(),power_save:z.boolean().optional(),
+      mail_color:z.string().regex(/^#[0-9a-fA-F]{6}$/,'Kies een kleur.').refine(c=>mailColor(c),'Die kleur is te donker: de led lijkt dan uit.').transform(c=>c.toUpperCase()).optional(),mail_effect:z.enum(['solid','breathe']).optional(),
+      quiet:z.object({on:z.boolean(),from:hhmm,to:hhmm}).optional(),wave_to:z.string().uuid().nullable().optional(),
+    }).strict().parse(req.body);
+    requireThat(Object.keys(data).length>0,400,'Geen instelling opgegeven.');
+    const changed=[];
+    await db.tx(async tx=>{
+      const config={};
+      if(data.led_max!==undefined){config.led_max=data.led_max;changed.push(`helderheid ${data.led_max}`);}
+      // Fewer heated dots at once lowers the peak current: no restarts on a weak power supply, but slower.
+      if(data.power_save!==undefined){config.heat=data.power_save?{enabled:true,dots:3,time:100,interval:120}:{enabled:false,dots:11,time:120,interval:40};changed.push(`zuinig printen ${data.power_save?'aan':'uit'}`);}
+      if(Object.keys(config).length){
+        requireThat(deviceAvailable(d),409,'Je printer is offline. Licht en zuinig printen stel je in als hij online is.');
+        requireThat(!(await service.activeJob(tx,d.id)),409,'Wacht tot de printer klaar is met printen.');
+        await service.addCommand(tx,d.id,'config',config);
+      }
+      const prefs={};
+      if(data.mail_color)prefs.mail_color=data.mail_color;
+      if(data.mail_effect)prefs.mail_effect=data.mail_effect;
+      if(data.quiet)prefs.quiet=data.quiet;
+      if(data.wave_to!==undefined){
+        if(data.wave_to){const [a,b]=[req.user.id,data.wave_to].sort();requireThat(await tx.one("SELECT a FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b]),400,'Kies een vriend.');}
+        prefs.wave_to=data.wave_to;
+      }
+      if(Object.keys(prefs).length){
+        await tx.query('UPDATE devices SET prefs=prefs||$2::jsonb WHERE id=$1',[d.id,JSON.stringify(prefs)]);
+        if(prefs.mail_color||prefs.mail_effect)changed.push(`ledkleur ${prefs.mail_color||''} ${prefs.mail_effect||''}`.replace(/\s+/g,' ').trim());
+        if(prefs.quiet)changed.push(prefs.quiet.on?`nachtrust ${clockText(prefs.quiet.from)}–${clockText(prefs.quiet.to)}`:'nachtrust uit');
+        if('wave_to' in prefs)changed.push(prefs.wave_to?'vaste zwaaivriend':'zwaaien naar laatste contact');
+        await service.led(tx,d.id);
+        if(prefs.quiet && d.auto_print)await service.autoAuthorize(tx,d.id);
+      }
+      await service.audit(tx,req.user.id,'device_settings',d.id);
+    });
+    service.log(d.id,'info',`Instellingen door @${req.user.username}: ${changed.join(', ')}.`);
+    res.json({ok:true});
+  }));
+  // The owner's own log, for "Logboek exporteren".
+  app.get('/api/devices/:id/logs',auth,asyncRoute(async(req,res)=>{
+    const d=await owned(req),limit=Math.min(1000,Math.max(1,Number(req.query.limit)||500));
+    res.json((await logsOf(d.id,limit)).map(row=>numbers(row,'id','at')));
+  }));
   app.post('/api/renders',auth,requestLimiter(45),asyncRoute(async(req,res)=>{res.status(201).json(await service.createRender(req.user,req.body.blocks));}));
   app.get('/api/renders/:id/preview',auth,asyncRoute(async(req,res)=>{
     uuid.parse(req.params.id);
@@ -250,7 +310,14 @@ export function createApp(service,config,simulators=new Map()) {
     ]).parse(req.body);
     res.status(201).json(data.bitmap?await service.sendBitmap(req.user,data.recipient_id,data.bitmap,data.height):await service.send(req.user.id,data.recipient_id,data.render_id));
   }));
-  const dispatchOf=userId=>db.rows("SELECT m.id,m.state,m.created_at,m.printed_at,m.height,m.error,m.attempts,u.username AS recipient,u.display_name FROM messages m JOIN users u ON u.id=m.recipient_id WHERE m.sender_id=$1 AND m.kind='personal' ORDER BY m.position DESC LIMIT 100",[userId]);
+  const dispatchOf=userId=>db.rows("SELECT m.id,m.state,m.created_at,m.printed_at,m.height,m.error,m.attempts,u.username AS recipient,u.display_name,EXISTS(SELECT 1 FROM message_previews p WHERE p.message_id=m.id) AS preview FROM messages m JOIN users u ON u.id=m.recipient_id WHERE m.sender_id=$1 AND m.kind='personal' ORDER BY m.position DESC LIMIT 100",[userId]);
+  // What you sent, as an image. Only for the sender; a preview never changes, so it may be cached.
+  app.get('/api/messages/:id/preview.png',auth,asyncRoute(async(req,res)=>{
+    uuid.parse(req.params.id);
+    const row=await db.one('SELECT p.png FROM message_previews p JOIN messages m ON m.id=p.message_id WHERE m.id=$1 AND m.sender_id=$2',[req.params.id,req.user.id]);
+    requireThat(row,404,'Voorbeeld niet beschikbaar.');
+    res.set('Cache-Control','private, max-age=604800').type('png').send(Buffer.from(row.png));
+  }));
   app.get('/api/dispatch',auth,asyncRoute(async(req,res)=>res.json(await dispatchOf(req.user.id))));
   app.post('/api/messages/:id/resolve',auth,requestLimiter(30),asyncRoute(async(req,res)=>{
     uuid.parse(req.params.id);const data=z.object({action:z.enum(['discard','retry','printed','print']),accept_risk:z.boolean().optional()}).parse(req.body);

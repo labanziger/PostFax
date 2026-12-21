@@ -111,6 +111,15 @@ String otaTakeReport(String& version) {
   return r;
 }
 
+void otaMarkPending(const String& version) {
+  prefs.begin("ota", false);
+  prefs.putBool("pend", true);
+  prefs.putUChar("tries", 0);
+  prefs.putString("ver", version);
+  prefs.putString("prev", esp_ota_get_running_partition()->label);
+  prefs.end();
+}
+
 const char* otaRun(const String& url, const String& sha256, uint32_t size, const String& version,
                    OtaStatusFn onStatus) {
   if (sha256.length() != 64) return "invalid_sha256";
@@ -193,12 +202,7 @@ const char* otaRun(const String& url, const String& sha256, uint32_t size, const
     return "image_invalid";
   }
 
-  prefs.begin("ota", false);
-  prefs.putBool("pend", true);
-  prefs.putUChar("tries", 0);
-  prefs.putString("ver", version);
-  prefs.putString("prev", esp_ota_get_running_partition()->label);
-  prefs.end();
+  otaMarkPending(version);
   onStatus("rebooting", version, nullptr);
   delay(500);
   esp_restart();

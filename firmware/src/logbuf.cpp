@@ -260,3 +260,29 @@ void logAck(uint32_t seq) {
   dropped = 0;
   xSemaphoreGive(mutex);
 }
+
+void logDump(Print& out) {
+  if (!mutex || xSemaphoreTake(mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return;
+  uint32_t oldest = nextSeq > Lines ? nextSeq - Lines : 1, boot = store.boot, now = millis();
+  // Copy first: writing to a network client can block, and logf() must not wait on that.
+  static Line copy[Lines];
+  size_t n = 0;
+  for (uint32_t seq = oldest; seq < nextSeq; ++seq)
+    if (store.ring[seq % Lines].seq == seq) copy[n++] = store.ring[seq % Lines];
+  xSemaphoreGive(mutex);
+  for (size_t i = 0; i < n; ++i) {
+    const Line& line = copy[i];
+    char when[24];
+    if (line.unix) {
+      time_t t = line.unix;
+      struct tm tm;
+      gmtime_r(&t, &tm);
+      strftime(when, sizeof when, "%Y-%m-%d %H:%M:%SZ", &tm);
+    } else if (line.boot == boot) {
+      snprintf(when, sizeof when, "-%lus", (unsigned long)((now - line.ms) / 1000));
+    } else {
+      snprintf(when, sizeof when, "start %lu", (unsigned long)line.boot);
+    }
+    out.printf("%s  %c  %s%s\n", when, line.level, line.boot == boot ? "" : "(voor herstart) ", line.text);
+  }
+}

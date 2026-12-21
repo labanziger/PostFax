@@ -19,3 +19,7 @@ void logf(char level, const char* fmt, ...) __attribute__((format(printf, 2, 3))
 // accepted them; unacknowledged lines are sent again with the next exchange.
 uint32_t logCollect(JsonArray out, size_t max);
 void logAck(uint32_t seq);
+
+// Every line still in the ring (sent or not), oldest first, as plain text. For the hotspot
+// page (Geavanceerd → Logboek), which works without the cloud.
+void logDump(Print& out);

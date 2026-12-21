@@ -49,9 +49,14 @@ export const waveMethods = {
     return {delivered:result.delivered,later:result.later,printer:result.printer};
   },
   // Long press: wave to the friend you were most recently in touch with.
+  // The owner can pick a fixed friend instead (Printer → Instellingen); that choice only
+  // counts while they are still friends.
   async waveFromButton(tx,device) {
     if(!device.owner_id)return;
-    const friend=await tx.one(`SELECT u.id,u.username FROM relationships r JOIN users u ON u.id=CASE WHEN r.a=$1 THEN r.b ELSE r.a END
+    const pick=device.prefs?.wave_to?String(device.prefs.wave_to):null;
+    const chosen=pick?await tx.one(`SELECT u.id,u.username FROM relationships r JOIN users u ON u.id=$3
+      WHERE r.a=$1 AND r.b=$2 AND r.state='accepted'`,[...pair(device.owner_id,pick),pick]):null;
+    const friend=chosen||await tx.one(`SELECT u.id,u.username FROM relationships r JOIN users u ON u.id=CASE WHEN r.a=$1 THEN r.b ELSE r.a END
       WHERE (r.a=$1 OR r.b=$1) AND r.state='accepted'
       ORDER BY GREATEST(
         coalesce((SELECT max(m.created_at) FROM messages m WHERE m.kind='personal' AND ((m.sender_id=$1 AND m.recipient_id=u.id) OR (m.sender_id=u.id AND m.recipient_id=$1))),0),

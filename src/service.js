@@ -1,7 +1,8 @@
 import { randomUUID, randomInt } from 'node:crypto';
 import { hash, signature, requireThat } from './security.js';
 import { printerProfile as p, estimatedLength, validateBitmap } from './profile.js';
-import { renderComposition, renderClaim } from './raster.js';
+import sharp from 'sharp';
+import { renderComposition, renderClaim, previewFromRaw } from './raster.js';
 import { waveMethods, WAVE_GLOW_MS } from './features/waves.js';
 
 export { WAVE_GLOW_MS };
@@ -25,6 +26,24 @@ export const normalizeClaimCode = code => {
 };
 export const resetReasons = {0:'onbekend',1:'stroom aan',2:'resetknop',3:'software-herstart',4:'crash',5:'interrupt-watchdog',6:'task-watchdog',7:'watchdog',8:'deep sleep',9:'spanningsdip (brown-out)',10:'SDIO',11:'USB',12:'JTAG',13:'eFuse',14:'stroomstoring',15:'CPU-lockup'};
 const short = id => String(id||'').slice(0,8);
+
+// The owner picks any colour for "post waiting" (#RRGGBB). Only a colour so dark that the
+// led would look off is refused; one close to a system colour gets a warning on the site.
+export const mailColor = c => {
+  const hex=/^#[0-9a-f]{6}$/i.test(String(c||''))?String(c).toUpperCase():null;
+  if(!hex)return null;
+  const n=parseInt(hex.slice(1),16);
+  return Math.max(n>>16,(n>>8)&255,n&255)>=40?hex:null;
+};
+const clock = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Amsterdam',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+// Night rest: from/to are minutes after midnight, Dutch time. From 23:00 to 07:00 spans midnight.
+export function quietNow(prefs,t=now()){
+  const q=prefs?.quiet;
+  if(!q?.on || !Number.isInteger(q.from) || !Number.isInteger(q.to) || q.from===q.to)return false;
+  const [h,m]=clock.format(new Date(t)).split(':').map(Number),at=h*60+m;
+  return q.from<q.to?at>=q.from&&at<q.to:at>=q.from||at<q.to;
+}
+const mailLed=prefs=>({color:mailColor(prefs?.mail_color)||GREEN,effect:prefs?.mail_effect==='breathe'?'breathe':'solid'});
 
 export class PostFaxService {
   constructor(db,storage,config){this.db=db;this.storage=storage;this.config=config;this.logBuffer=[];}
@@ -59,7 +78,8 @@ export class PostFaxService {
     if(!d)return;
     const count=await tx.one("SELECT count(*)::int AS n FROM messages WHERE device_id=$1 AND kind='personal' AND state NOT IN ('printed','discarded')",[id]);
     const printing=await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing') LIMIT 1",[id]);
-    const [effect,color]=!d.owner_id?['breathe',UNCLAIMED]:printing?['breathe',GREEN]:count.n?['solid',GREEN]:['off',GREEN];
+    const mail=mailLed(d.prefs);
+    const [effect,color]=!d.owner_id?['breathe',UNCLAIMED]:printing?['breathe',mail.color]:count.n?[mail.effect,mail.color]:['off',mail.color];
     const desired=`${effect}|${color}`,changed=d.desired_led!==desired;
     if(changed)await tx.query('UPDATE devices SET desired_led=$2,desired_led_at=$3 WHERE id=$1',[id,desired,now()]);
     if(ledDeclared(d)){
@@ -73,7 +93,7 @@ export class PostFaxService {
       // wave glows again for what is left of its three minutes.
       if(effect==='off' && d.owner_id && d.designated)await this.glowWave(tx,d);
     }
-    if(pulse && deviceAvailable(d))await this.addCommand(tx,id,'led',{effect:'pulse',color:GREEN,brightness:200,period_ms:1200,duration_ms:2400});
+    if(pulse && deviceAvailable(d) && !quietNow(d.prefs))await this.addCommand(tx,id,'led',{effect:'pulse',color:mail.color,brightness:200,period_ms:1200,duration_ms:2400});
   }
   // What a `led_state` printer should show: the base, plus the newest timed effect (glow or
   // pulse) made since the base last changed and not yet over. Like a command, an effect
@@ -82,6 +102,9 @@ export class PostFaxService {
   // printer compares it with `server_time_ms` from the same reply.
   async declaredLed(d) {
     const [effect,color=GREEN]=String(d.desired_led||'off').split('|');
+    // Night rest: the light stays off, a wave included. Printing still shows, so a press is answered.
+    const quiet=d.owner_id && quietNow(d.prefs) && !(effect==='breathe' && await this.activeJob(this.db,d.id));
+    if(quiet)return {base:{effect:'off',color,brightness:200,period_ms:2000},overlay:null};
     const base={effect,color,brightness:200,period_ms:d.owner_id?2000:3500};
     const c=await this.db.one("SELECT id,payload,created_at,sent_at FROM commands WHERE device_id=$1 AND type='led' AND (payload->>'duration_ms')::bigint>0 AND created_at>=$2 ORDER BY created_at DESC,id DESC LIMIT 1",[d.id,Number(d.desired_led_at||0)]);
     const until=c?Number(c.sent_at??now())+Number(c.payload.duration_ms):0;
@@ -103,14 +126,14 @@ export class PostFaxService {
     const item=await this.storage.put({bytes,height});
     try{
       await this.db.query('INSERT INTO renders(id,user_id,height,digest,created_at,expires) VALUES($1,$2,$3,$4,$5,$6)',[item.id,user.id,item.height,item.digest,now(),now()+3600000]);
-      return await this.send(user.id,recipientId,item.id,true);
+      return await this.send(user.id,recipientId,item.id,true,{bytes,height});
     }catch(error){
       await this.db.query('DELETE FROM renders WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM messages WHERE render_id=$1)',[item.id]).catch(()=>{});
       await this.storage.delete(item.id).catch(()=>{});
       throw error;
     }
   }
-  async send(userId,recipientId,renderId,verified=false) {
+  async send(userId,recipientId,renderId,verified=false,raw=null) {
     const result=await this.db.tx(async tx=>{
       // Sending to yourself is allowed: handy to try your own printer.
       if(userId!==recipientId){
@@ -137,8 +160,17 @@ export class PostFaxService {
       const printing=device.auto_print?await this.autoAuthorize(tx,device.id):false;
       return {id,state:printing?'authorized':'pending',auto_print:!!device.auto_print};
     });
+    await this.savePreview(result.id,raw,renderId);
     await this.flushLogs();
     return result;
+  }
+  // A copy of the slip for the sender's "Verzonden". Best effort: sending never fails on it.
+  async savePreview(messageId,raw,renderId) {
+    try{
+      const png=raw?await previewFromRaw(raw.bytes,raw.height):await this.storage.get(renderId,'png');
+      const small=await sharp(png).png({palette:true,colours:2,compressionLevel:9}).toBuffer();
+      await this.db.query('INSERT INTO message_previews(message_id,png,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[messageId,small,now()]);
+    }catch(error){console.error('Voorbeeld bewaren mislukt:',error.code||error.name);}
   }
   async relationship(userId,target,action) {
     requireThat(userId!==target,400,'Kies een ander account.');
@@ -322,7 +354,7 @@ export class PostFaxService {
   // Auto-print: one message at a time, at most three automatic attempts per message.
   async autoAuthorize(tx,deviceId) {
     const d=await tx.one('SELECT * FROM devices WHERE id=$1',[deviceId]);
-    if(!d?.auto_print || !d.owner_id || !deviceReady(d))return false;
+    if(!d?.auto_print || !d.owner_id || !deviceReady(d) || quietNow(d.prefs))return false;
     if(await this.activeJob(tx,deviceId) || await this.otaRunning(tx,deviceId))return false;
     const message=await tx.one("SELECT * FROM messages WHERE device_id=$1 AND kind='personal' AND state='pending' AND attempts<3 AND last_attempt_at<$2 ORDER BY position LIMIT 1",[deviceId,now()-30000]);
     if(!message)return false;
@@ -360,6 +392,7 @@ export class PostFaxService {
       await tx.query("UPDATE commands SET state='cancelled',error=$2 WHERE job_id=$1 AND state IN ('queued','sending')",[job.id,reason]);
     }
     await tx.query("UPDATE messages SET state='discarded',error=$2 WHERE id=$1",[message.id,reason]);
+    if(reason==='withdrawn')await tx.query('DELETE FROM message_previews WHERE message_id=$1',[message.id]);
     await this.scheduleDelete(tx,message.render_id);
     await this.led(tx,message.device_id);
   }
@@ -587,6 +620,7 @@ export class PostFaxService {
         await tx.query('DELETE FROM attempts WHERE job_id IN (SELECT id FROM jobs WHERE message_id=$1)',[m.id]);
         await tx.query('DELETE FROM commands WHERE job_id IN (SELECT id FROM jobs WHERE message_id=$1)',[m.id]);
         await tx.query('DELETE FROM jobs WHERE message_id=$1',[m.id]);
+        await tx.query('DELETE FROM message_previews WHERE message_id=$1',[m.id]);
         await tx.query('DELETE FROM messages WHERE id=$1',[m.id]);
       }
       await tx.query('DELETE FROM batches WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE batch_id=batches.id) AND created_at<$1',[now()-86400000]);

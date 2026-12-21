@@ -21,7 +21,7 @@ bool tempActive = false;
 bool overlayRunning = false;  // the temporary effect came from a declared overlay
 String overlayId;             // id of the last declared overlay shown
 LedSystem sys = LedSystem::None;
-Anim busyAnim;             // blinking green while a press or a print is under way
+Anim busyAnim;             // blinking in the mail colour while a press or a print is under way
 bool busyActive = false;
 uint32_t flashColor = 0;
 uint8_t flashLeft = 0;  // remaining on/off halves
@@ -270,7 +270,8 @@ void ledBusy(uint32_t ms) {
   if (!busyActive) {  // keep the rhythm when a press is followed by its print
     busyAnim = Anim();
     busyAnim.effect = Effect::Blink;
-    busyAnim.color = 0x00CC66;
+    // The owner picks the mail colour on the site; the base shows it while post waits.
+    busyAnim.color = baseAnim.effect != Effect::Off ? (baseAnim.color & 0xFFFFFF) : 0x00CC66;
     busyAnim.periodMs = 600;
     busyAnim.startMs = now;
   }
@@ -287,7 +288,10 @@ void ledBusyEnd() {
 
 bool ledShowsMail() {
   xSemaphoreTake(lock, portMAX_DELAY);
-  bool mail = baseAnim.effect == Effect::Solid && (baseAnim.color & 0xFFFFFF) == 0x00CC66;
+  // Post waits: solid in any colour, or breathing in any colour but white (white breathing
+  // means "waiting to be claimed").
+  uint32_t c = baseAnim.color & 0xFFFFFF;
+  bool mail = baseAnim.effect == Effect::Solid || (baseAnim.effect == Effect::Breathe && c != 0xFFFFFF);
   xSemaphoreGive(lock);
   return mail;
 }

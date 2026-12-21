@@ -58,7 +58,7 @@ function shell() {
   // the tab bar mid-tap would swallow the tap on a phone.
   patch('#tabbar', user ? nav.map(n => link(n, 'tab')).join('') : '');
   document.body.classList.toggle('has-tabbar', !!user);
-  patch('#site-footer', `<a href="/" data-route class="brand">POSTFAX</a><nav class="footer-links" aria-label="Meer"><a href="/handleiding" data-route>Handleiding</a>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}</nav>`);
+  patch('#site-footer', `<a href="/" data-route class="brand">POSTFAX</a><nav class="footer-links" aria-label="Meer"><a href="/handleiding" data-route class="footer-help">? Handleiding &amp; hulp</a>${user && state.session.simulator ? '<a href="/simulator" data-route>Proefprinters</a>' : ''}</nav>`);
 }
 const pageTop = title => `<div class="page-top"><h1 class="inked">${title}</h1></div>`;
 
@@ -87,7 +87,7 @@ function frontPage() {
       <li class="how-even"><span class="how-n">2</span><div><h3>Voeg een vriend toe.</h3><p>Zoek op gebruikersnaam.</p></div></li>
       <li class="how-link rev" aria-hidden="true"></li>
       <li><span class="how-n">3</span><div><h3>Stuur iets.</h3><p>Bij je vriend wordt de led groen. Eén druk op de knop en het komt eruit.</p></div></li>
-    </ol><p class="how-more"><a class="button secondary" href="/handleiding" data-route>Handleiding</a></p></section>`;
+    </ol><p class="how-more"><a class="button yellow big" href="/handleiding" data-route>Lees de handleiding</a></p></section>`;
 }
 
 function authPage() {
@@ -151,10 +151,12 @@ function progress(m) {
 function sentList() {
   if (!state.dispatch.length) return '<div class="empty"><p>Je hebt nog niets verstuurd.</p><a class="button red" href="/send" data-route>Maak iets</a></div>';
   return `<ul class="sent-list">${state.dispatch.map(m => {
-    const canWithdraw = ['pending','authorized','failed','uncertain'].includes(m.state), thumb = state.thumbs.get(m.id);
+    const canWithdraw = ['pending','authorized','failed','uncertain'].includes(m.state);
     const party = state.celebrate.has(m.id);
     return `<li class="sent-item ${esc(m.state)} ${party ? 'just-printed' : ''}">
-      <div class="sent-thumb">${thumb ? `<img src="${esc(thumb)}" alt="Wat je ${esc(firstName(m))} stuurde">` : '<span class="sent-thumb-empty" aria-hidden="true">✉</span>'}${m.state === 'printed' ? '<span class="printed-stamp" aria-hidden="true">Geprint</span>' : ''}</div>
+      ${(() => { const src = slipSrc(m); return src
+        ? `<button type="button" class="sent-thumb" data-action="view-slip" data-id="${m.id}" aria-label="Bekijk wat je ${esc(firstName(m))} stuurde"><img src="${esc(src)}" alt="" loading="lazy">${m.state === 'printed' ? '<span class="printed-stamp" aria-hidden="true">Geprint</span>' : ''}</button>`
+        : `<div class="sent-thumb" title="Geen voorbeeld bewaard"><span class="sent-thumb-empty" aria-hidden="true">✉</span>${m.state === 'printed' ? '<span class="printed-stamp" aria-hidden="true">Geprint</span>' : ''}</div>`; })()}
       <div class="sent-body"><div class="sent-main"><strong>Aan ${esc(m.display_name)}</strong>${badge(sentStatus(m))}</div>
       <div class="small-copy muted">${esc(stamp(m.created_at))} · ~${esc(cm(paperMm(m.height)))}${m.printed_at && m.state === 'printed' ? ` · geprint ${esc(ago(m.printed_at))}` : ''}</div>
       ${progress(m)}
@@ -162,40 +164,183 @@ function sentList() {
       ${canWithdraw ? `<button class="link-button" data-action="withdraw" data-id="${m.id}">Intrekken</button>` : ''}</div></li>`;
   }).join('')}</ul>`;
 }
+// The server keeps a copy for the sender (since the end of 2026); older posts may only
+// have the thumbnail this browser kept when you sent them.
+const slipSrc = m => m.preview ? `/api/messages/${m.id}/preview.png` : state.thumbs.get(m.id) || null;
+function showSlip(m) {
+  const dialog = $('#slip-dialog'), src = slipSrc(m), [, status] = sentStatus(m);
+  const local = !m.preview;
+  dialog.innerHTML = `<div class="slip-view">
+    <div class="slip-view-head"><div><h2 id="slip-title">AAN ${esc(firstName(m).toUpperCase())}.</h2><p class="small-copy">${esc(stamp(m.created_at))} · ~${esc(cm(paperMm(m.height)))} · ${esc(status)}</p></div><button class="slip-close" data-action="slip-close" aria-label="Sluiten">✕</button></div>
+    <div class="slip-scroll" tabindex="0"><div class="slip-paper"><img src="${esc(src)}" alt="Wat je ${esc(firstName(m))} stuurde"></div></div>
+    ${local ? '<p class="small-copy muted">Dit is het begin van je bericht, zoals deze browser het bewaarde.</p>' : ''}
+  </div>`;
+  dialog.showModal();
+}
 function sentPage() {
   return `<div class="page narrow">${pageTop('VERZONDEN.')}<div id="sent-list">${sentList()}</div></div>`;
 }
 
 const paperLabel = p => ({ok:'Ja', near_end:'Bijna op', out:'Op', unknown:'Onbekend'})[p] || 'Onbekend';
+// ---------- printer page: status, settings, wifi, help ----------
+// Quick picks for the mail colour; any other colour comes from the colour picker.
+const MAIL_COLORS = [['#00CC66','Groen'], ['#FFC800','Geel'], ['#00C8C8','Turquoise'], ['#FFFFFF','Wit']];
+// The colours the printer already uses for something else (see LEDS in guide.js).
+const SYSTEM_COLORS = [[225,'blauw','de hotspot'], [0,'rood','geen wifi'], [30,'oranje','geen server'], [278,'paars','een update'], [335,'roze','een zwaai']];
+function hsv(hex) {
+  const n = parseInt(hex.slice(1), 16), [r, g, b] = [n >> 16, (n >> 8) & 255, n & 255].map(v => v / 255);
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  const h = !d ? 0 : max === r ? 60 * (((g - b) / d) % 6) : max === g ? 60 * ((b - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return {h:(h + 360) % 360, s:max ? d / max : 0, v:max};
+}
+// A warning when the chosen colour could be mistaken for a system colour, or is too dark.
+function colorWarning(hex) {
+  const {h, s, v} = hsv(hex);
+  if (v < 40 / 255) return {block:true, text:'Te donker: de led lijkt dan uit. Kies een lichtere kleur.'};
+  if (s < .18) return {text:'Wit ademt ook als de printer wacht op koppeling. Dat zie je alleen bij een nieuwe printer, dus meestal is dat geen probleem.'};
+  if (s < .45) return null;
+  const near = SYSTEM_COLORS.find(([hue]) => Math.min(Math.abs(h - hue), 360 - Math.abs(h - hue)) < 16);
+  return near ? {text:`Lijkt op ${near[1]}: dat betekent ook ${near[2]}. Je kunt hem gewoon kiezen, maar dan is het lastiger te zien wat er aan de hand is.`} : null;
+}
+const swatchName = hex => MAIL_COLORS.find(([c]) => c === hex)?.[1];
+const BRIGHTNESS = [[24,'Zacht'], [64,'Rustig'], [128,'Normaal'], [255,'Fel']];
+const hotspotName = d => `Slip-${String(d.id).slice(-4).toUpperCase()}`;
+const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const wifiWord = rssi => rssi == null ? '—' : rssi > -67 ? 'Goed' : rssi > -80 ? 'Matig' : 'Zwak';
+// What the owner just changed, shown until the printer reports it back (or 45 s pass).
+const optimistic = new Map();
+function settingsOf(d) {
+  const mine = optimistic.get(d.id), base = {...(d.settings || {})};
+  if (!mine) return base;
+  for (const [key, {value, at}] of Object.entries(mine)) {
+    if (Date.now() - at > 45000 || JSON.stringify(base[key]) === JSON.stringify(value)) delete mine[key];
+    else base[key] = value;
+  }
+  return base;
+}
+const busyPrinting = d => d.queue.some(m => ACTIVE.includes(m.state));
+
+// What is wrong right now, in words, with what to do about it. The most urgent first.
+function troubles(d) {
+  const set = settingsOf(d), list = [];
+  if (!d.online) list.push({kind:'bad', title:`Je printer is offline${d.state_at ? ` (laatst gezien ${ago(d.state_at)})` : ''}.`, body:`Kijk naar de led. <b>Uit</b>: geen stroom, controleer de stekker. <b>Rood</b>: geen wifi; hij blijft het zelf proberen. <b>Oranje</b>: wifi werkt, de server niet; meestal is dat zo over. <b>Blauw</b>: de hotspot staat open; verbind met <b>${esc(hotspotName(d))}</b> en kies je wifi.`, link:['hg-hulp','Alle oplossingen']});
+  if (d.paper === 'out') list.push({kind:'bad', title:'Het papier is op.', body:'Leg een nieuwe rol van 58 mm erin, met de glanzende kant naar de printkop. Je post blijft bewaard.'});
+  else if (d.paper === 'near_end') list.push({kind:'warn', title:'Het papier is bijna op.', body:'Leg alvast een nieuwe rol klaar.'});
+  if (d.queue.some(m => m.error === 'device_rebooted')) list.push({kind:'warn', title:'Je printer herstartte tijdens het printen.', body:`Bijna altijd is de voeding te zwak voor donkere stukken. Gebruik een adapter van minstens 2 A en een korte, dikke kabel.${set.power_save ? ' Zuinig printen staat al aan.' : ' Of zet <b>zuinig printen</b> aan: dat trekt minder stroom.'}`, fix: set.power_save || !d.online ? null : ['power_save', 'Zuinig printen aanzetten']});
+  if (d.online && d.rssi != null && d.rssi <= -80) list.push({kind:'warn', title:'Het wifi-signaal is zwak.', body:'Zet de printer dichter bij de router of een versterker. Bij zwak signaal mislukken downloads vaker.'});
+  if (d.auto_print && d.queue.some(m => m.state === 'pending' && Number(m.attempts) >= 3)) list.push({kind:'warn', title:'Automatisch printen gaf het op.', body:'Een bericht mislukte drie keer. Druk op <b>Print nu</b> of op de knop van de printer om het nog eens te proberen.'});
+  return list;
+}
+function troubleHtml(d) {
+  const list = troubles(d);
+  if (!list.length) return '';
+  return `<div class="trouble-list">${list.map(t => `<div class="trouble ${t.kind}" role="status"><strong>${t.title}</strong><p>${t.body}</p>${t.fix || t.link ? `<div class="actions">${t.fix ? `<button class="button small" data-action="setting" data-id="${d.id}" data-key="${t.fix[0]}" data-value="true">${t.fix[1]}</button>` : ''}${t.link ? `<a class="link-button" href="/handleiding#${t.link[0]}" data-route>${t.link[1]} →</a>` : ''}</div>` : ''}</div>`).join('')}</div>`;
+}
+
 function queueItem(m) {
-  const active = ['authorized','dispatched','accepted','printing'].includes(m.state);
+  const active = ACTIVE.includes(m.state);
   return `<li class="queue-item"><div><strong>Van ${esc(m.sender_name || m.sender || '?')}</strong><div class="small-copy muted">${esc(ago(m.created_at))} · ~${esc(cm(paperMm(m.height)))}</div>${m.error && !active ? `<div class="small-copy warn-text">${esc(errorText(m.error))}</div>` : ''}</div>
     <div class="actions">${active ? badge(['blue','Wordt geprint']) : `<button class="button small" data-action="resolve" data-kind="print" data-id="${m.id}">Print nu</button><button class="link-button" data-action="resolve" data-kind="discard" data-id="${m.id}">Weggooien</button>`}</div></li>`;
 }
-function deviceCard(d) {
-  const pending = d.queue.filter(m => m.state === 'pending').length, glow = d.designated && d.online && ledIdle(d) ? glowingWave() : null;
-  const led = glow ? {effect:'breathe', color:'#FF2E88', label:'Roze: er wordt naar je gezwaaid'} : ledInfo(d.desired_led), off = d.online ? '' : 'disabled';
+function statusCard(d) {
+  const pending = d.queue.filter(m => m.state === 'pending').length, glow = d.designated && d.online && ledIdle(d) && !d.quiet_now ? glowingWave() : null;
+  const set = settingsOf(d), off = d.online ? '' : 'disabled';
+  let led = ledInfo(d.desired_led);
+  if (led.effect !== 'off') led = {...led, label: busyPrinting(d) ? 'Aan het printen' : 'Er wacht post'};
+  if (glow) led = {effect:'breathe', color:'#FF2E88', label:'Roze: er wordt naar je gezwaaid'};
+  if (d.quiet_now) led = {effect:'off', color:'#3a3a3a', label:'Nachtrust: de led blijft uit'};
+  if (!d.online) led = {effect:'off', color:'#3a3a3a', label:'Offline'};
+  const brightness = set.led_max == null ? 1 : Math.max(.25, set.led_max / 255);
   return `<article class="device-card">${glow ? `<div class="glow-note"><span class="led-dot breathe" style="--led:#FF2E88"></span><span><strong>${esc(firstName(glow))} zwaait.</strong> Druk kort op de knop om terug te zwaaien.</span></div>` : ''}
-    <div class="device-head"><span class="led-dot big ${esc(led.effect)}" style="--led:${esc(led.color)}" title="${esc(led.label)}"></span>
-      <div><h2>${esc(d.name)}</h2><span class="chip ${d.online ? 'ok' : 'bad'}">${d.online ? 'Online' : 'Offline'} · ${esc(ago(d.state_at))}</span>${d.printer === 'busy' ? ' <span class="chip warn">Bezig</span>' : ''}</div></div>
-    <div class="device-stats"><div><small>POST WACHT</small><strong>${d.queue.length}</strong></div><div><small>PAPIER</small><strong>${paperLabel(d.paper)}</strong></div><div><small>WIFI</small><strong>${d.rssi == null ? '—' : d.rssi > -67 ? 'Goed' : d.rssi > -80 ? 'Matig' : 'Zwak'}</strong></div></div>
-    <label class="switch-row"><span><strong>Automatisch printen</strong><br><span class="small-copy">${d.auto_print ? 'Nieuwe post komt meteen uit de printer.' : 'De led wordt groen en jij drukt op de knop.'}</span></span><input type="checkbox" class="switch" data-action="device-auto" data-id="${d.id}" ${d.auto_print ? 'checked' : ''}></label>
+    <div class="device-head"><span class="led-dot big ${esc(led.effect)}" style="--led:${esc(led.color)};opacity:${led.effect === 'off' ? 1 : brightness}" title="${esc(led.label)}"></span>
+      <div><h2>${esc(d.name)}</h2><div class="chips"><span class="chip ${d.online ? 'ok' : 'bad'}">${d.online ? 'Online' : 'Offline'} · ${esc(ago(d.state_at))}</span>${d.printer === 'busy' ? '<span class="chip warn">Bezig</span>' : ''}${d.quiet_now ? `<span class="chip">🌙 Nachtrust tot ${esc(hhmm(set.quiet?.to ?? 420))}</span>` : ''}</div></div></div>
+    <div class="device-stats"><div><small>POST WACHT</small><strong>${d.queue.length}</strong></div><div><small>PAPIER</small><strong>${paperLabel(d.paper)}</strong></div><div><small>WIFI</small><strong>${wifiWord(d.rssi)}</strong></div></div>
+    ${troubleHtml(d)}
     ${d.queue.length ? `<h3 class="section-title">POST VOOR JOU</h3><ul class="queue">${d.queue.map(queueItem).join('')}</ul>${pending > 1 ? `<button class="button small red" data-action="device" data-kind="print_all" data-id="${d.id}" ${off}>Print alles (${pending})</button>` : ''}` : ''}
-    <details data-key="logs-${d.id}"><summary>Logboek</summary>${logList(d.logs, `dl-${d.id}`)}${state.session.admin ? `<a href="/admin/${d.id}" data-route class="link-button">Volledig logboek →</a>` : ''}</details>
-    <details data-key="more-${d.id}"><summary>Instellingen</summary>
-      <form data-form="rename" data-id="${d.id}" class="inline-form"><label class="field"><span>Naam</span><input name="name" value="${esc(d.name)}" maxlength="32" required></label><button class="button small" type="submit">Opslaan</button></form>
-      <div class="actions">
-        <button class="link-button" data-action="device" data-kind="identify" data-id="${d.id}" ${off}>Laat knipperen</button>
-        <button class="link-button" data-action="device" data-kind="get_state" data-id="${d.id}" ${off}>Status ophalen</button>
-        <button class="link-button" data-action="device" data-kind="ping" data-id="${d.id}" ${off}>Verbinding testen</button>
-        <button class="link-button" data-action="device" data-kind="reboot" data-id="${d.id}" ${off}>Herstarten</button>
-        <button class="link-button" data-action="device" data-kind="open_portal" data-id="${d.id}" ${off}>Wifi wijzigen (hotspot)</button>
-        ${d.queue.length ? `<button class="link-button" data-action="device" data-kind="discard_all" data-id="${d.id}">Alle post weggooien</button>` : ''}
-        <button class="link-button danger" data-action="device" data-kind="remove" data-id="${d.id}">Ontkoppelen</button>
-      </div>
-      <p class="small-copy mono muted">${esc(d.id)} · firmware ${esc(d.fw || '?')} · ${esc(d.board || '?')}</p>
-    </details>
+    <label class="switch-row"><span><strong>Automatisch printen</strong><br><span class="small-copy">${d.auto_print ? 'Nieuwe post komt meteen uit de printer.' : 'De led gaat aan en jij drukt op de knop.'}</span></span><input type="checkbox" class="switch" data-action="device-auto" data-id="${d.id}" ${d.auto_print ? 'checked' : ''}></label>
   </article>`;
+}
+
+function settingsPanel(d) {
+  const set = settingsOf(d), offline = !d.online, color = set.mail_color || '#00CC66', quiet = set.quiet || {on:false, from:1380, to:420};
+  const level = set.led_max ?? 128, friends = state.friends.filter(f => f.relationship === 'accepted'), auto = lastFriend();
+  const times = sel => Array.from({length:48}, (_, i) => i * 30).map(m => `<option value="${m}" ${m === sel ? 'selected' : ''}>${hhmm(m)}</option>`).join('');
+  const onPrinter = offline ? '<span class="chip">Kan alleen als de printer online is</span>' : '';
+  return `<section class="panel settings" aria-labelledby="set-${d.id}"><h2 id="set-${d.id}">INSTELLINGEN.</h2>
+    <div class="set-group"><h3>Licht</h3>
+      <div class="set-row"><div class="set-label"><strong>Helderheid</strong><span class="small-copy muted">Hoe fel de led brandt. ${onPrinter}</span></div>
+        <div class="seg" role="group" aria-label="Helderheid">${BRIGHTNESS.map(([v, label]) => `<button type="button" class="seg-btn ${Math.abs(level - v) === Math.min(...BRIGHTNESS.map(([b]) => Math.abs(level - b))) ? 'on' : ''}" data-action="setting" data-id="${d.id}" data-key="led_max" data-value="${v}" ${offline ? 'disabled' : ''}><span class="led-dot" style="--led:${color};opacity:${Math.max(.25, v / 255)}"></span>${label}</button>`).join('')}</div></div>
+      <div class="set-row"><div class="set-label"><strong>Kleur als er post wacht</strong><span class="small-copy muted">Kies een snelle kleur of tik op Eigen kleur. Op de led kan een kleur iets anders uitvallen dan op je scherm.</span></div>
+        <div class="color-pick"><div class="swatches" role="radiogroup" aria-label="Kleur">${MAIL_COLORS.map(([c, label]) => `<button type="button" role="radio" aria-checked="${c === color}" class="swatch ${c === color ? 'on' : ''}" style="--sw:${c}" data-action="setting" data-id="${d.id}" data-key="mail_color" data-value="${c}"><span></span>${label}</button>`).join('')}
+          <label class="swatch custom ${swatchName(color) ? '' : 'on'}" style="--sw:${color}"><span></span>${swatchName(color) ? 'Eigen kleur' : `Eigen kleur <code>${color}</code>`}<input type="color" value="${color.toLowerCase()}" data-mail-color data-id="${d.id}" aria-label="Kies een eigen kleur"></label></div>
+          <p class="color-warn small-copy" id="color-warn-${d.id}" role="status">${colorWarning(color)?.text || ''}</p></div></div>
+      <div class="set-row"><div class="set-label"><strong>Zo laat hij het zien</strong></div>
+        <div class="seg" role="group" aria-label="Effect">${[['solid','Brandt'], ['breathe','Ademt']].map(([v, label]) => `<button type="button" class="seg-btn ${set.mail_effect === v || (!set.mail_effect && v === 'solid') ? 'on' : ''}" data-action="setting" data-id="${d.id}" data-key="mail_effect" data-value="${v}"><span class="led-dot ${v}" style="--led:${color}"></span>${label}</button>`).join('')}</div></div>
+    </div>
+    <div class="set-group"><h3>Nachtrust</h3>
+      <label class="switch-row"><span><strong>'s Nachts rustig</strong><br><span class="small-copy">De led blijft uit en hij print niets vanzelf. Post wacht tot de ochtend, of tot je zelf op de knop drukt.</span></span><input type="checkbox" class="switch" data-action="quiet-toggle" data-id="${d.id}" ${quiet.on ? 'checked' : ''}></label>
+      ${quiet.on ? `<div class="quiet-times"><label>Van <select data-quiet="from" data-id="${d.id}">${times(quiet.from)}</select></label><label>tot <select data-quiet="to" data-id="${d.id}">${times(quiet.to)}</select></label></div>` : ''}
+    </div>
+    <div class="set-group"><h3>Printen</h3>
+      <label class="switch-row"><span><strong>Zuinig printen</strong><br><span class="small-copy">Verwarmt minder puntjes tegelijk. Trager, maar het trekt minder stroom. Zet dit aan als hij herstart tijdens het printen. ${onPrinter}</span></span><input type="checkbox" class="switch" data-action="setting-switch" data-key="power_save" data-id="${d.id}" ${set.power_save ? 'checked' : ''} ${offline ? 'disabled' : ''}></label>
+    </div>
+    <div class="set-group"><h3>Knop</h3>
+      <div class="set-row"><div class="set-label"><strong>2 tel vasthouden zwaait naar</strong><span class="small-copy muted">Die printer gloeit dan 3 minuten roze.</span></div>
+        <label class="visually-hidden" for="wave-${d.id}">Zwaai naar</label><select id="wave-${d.id}" class="select" data-wave-to data-id="${d.id}"><option value="">Wie je het laatst sprak${auto ? ` (nu ${esc(firstName(auto))})` : ''}</option>${friends.map(f => `<option value="${f.id}" ${set.wave_to === f.id ? 'selected' : ''}>${esc(f.display_name)}</option>`).join('')}</select></div>
+    </div>
+    <div class="set-group"><h3>Naam</h3>
+      <form data-form="rename" data-id="${d.id}" class="inline-form"><label class="field"><span class="visually-hidden">Naam</span><input name="name" value="${esc(d.name)}" maxlength="32" required aria-label="Naam van de printer"></label><button class="button small" type="submit">Opslaan</button></form>
+    </div>
+  </section>`;
+}
+
+function wifiPanel(d) {
+  const ap = esc(hotspotName(d));
+  return `<section class="panel wifi-panel"><h2>WIFI.</h2>
+    <div class="wifi-now">${icons.wifi}<div><strong>${d.ssid ? esc(d.ssid) : d.online ? 'Verbonden' : 'Niet verbonden'}</strong><div class="small-copy muted">${d.online ? `Signaal ${wifiWord(d.rssi).toLowerCase()}${d.rssi != null ? ` (${d.rssi} dBm)` : ''}` : 'Je printer is nu offline.'}</div></div></div>
+    <details class="hotspot-what" data-key="hotspot-${d.id}"><summary>Wat is de hotspot?</summary>
+      <p>Je printer kan zelf een klein wifi-netwerk maken: <strong>${ap}</strong>. Dat heet de hotspot. Je gebruikt hem alleen om de printer met je wifi te verbinden, bijvoorbeeld na een verhuizing of een nieuwe router. Via de hotspot kun je niets printen of kapotmaken: je kiest er alleen een wifi-netwerk.</p>
+      <ol class="hotspot-steps">
+        <li><span><b>Open de hotspot.</b> Met de knop hieronder, of houd de knop van de printer 5 tellen vast. De led ademt blauw.</span></li>
+        <li><span><b>Verbind je telefoon met ${ap}.</b> Het wachtwoord? Druk één keer kort op de knop, dan print hij het, met een QR-code om te scannen.</span></li>
+        <li><span><b>Kies je wifi.</b> De pagina opent vanzelf; zo niet, ga naar <code>192.168.4.1</code>. Kies je netwerk, vul het wachtwoord in en tik op Opslaan.</span></li>
+        <li><span><b>Klaar.</b> De led gaat uit en hij is weer online. Zet je telefoon terug op je eigen wifi.</span></li>
+      </ol>
+      <p class="small-copy muted">Alleen 2,4 GHz-netwerken werken. Niemand op de hotspot? Na 3 minuten probeert hij zelf weer je oude wifi. Per ongeluk open? Houd de knop 2 tellen vast.</p>
+    </details>
+    <div class="actions"><button class="button small blue" data-action="device" data-kind="open_portal" data-id="${d.id}" ${d.online ? '' : 'disabled'}>Ander wifi kiezen</button>${d.online ? '' : '<span class="small-copy muted">Offline? Houd de knop van de printer 5 tellen vast.</span>'}</div>
+  </section>`;
+}
+
+const uptime = ms => { if (ms == null) return '—'; const m = Math.floor(ms / 60000); return m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} uur ${m % 60} min` : `${Math.floor(m / 1440)} d ${Math.floor(m % 1440 / 60)} uur`; };
+function deviceFacts(d) {
+  const i = d.info || {}, set = settingsOf(d);
+  return [['Naam', d.name], ['Printer-id', d.id], ['Firmware', d.fw || '?'], ['Board', d.board || '?'], ['Wifi', d.ssid ? `${d.ssid} (${d.rssi ?? '?'} dBm)` : '—'], ['IP-adres', i.ip || '—'], ['MAC', i.mac || '—'],
+    ['Aan sinds', uptime(i.uptime_ms)], ['Laatste herstart', i.reset_label || '—'], ['Vrij geheugen', i.free_heap ? `${Math.round(i.free_heap / 1024)} kB` : '—'], ['Laatst gezien', stamp(d.state_at)], ['Gekoppeld sinds', stamp(i.created_at)],
+    ['Helderheid', set.led_max ?? '—'], ['Zuinig printen', set.power_save ? 'aan' : 'uit'], ['Hotspot', hotspotName(d)]];
+}
+function toolsPanel(d) {
+  const off = d.online ? '' : 'disabled';
+  return `<details class="tools" data-key="tools-${d.id}"><summary>Voor probleemoplossing</summary>
+    <p class="small-copy muted">Hier staat techniek die je normaal niet nodig hebt. Handig als iemand je helpt.</p>
+    <dl class="facts">${deviceFacts(d).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd></div>`).join('')}</dl>
+    <div class="actions"><button class="button small" data-action="export-logs" data-id="${d.id}">Logboek exporteren</button><button class="button small secondary" data-action="copy-facts" data-id="${d.id}">Info kopiëren</button></div>
+    <h3 class="tools-h">Testen</h3>
+    <div class="actions">
+      <button class="link-button" data-action="device" data-kind="identify" data-id="${d.id}" ${off}>Laat de led knipperen</button>
+      <button class="link-button" data-action="device" data-kind="ping" data-id="${d.id}" ${off}>Verbinding testen</button>
+      <button class="link-button" data-action="device" data-kind="get_state" data-id="${d.id}" ${off}>Status ophalen</button>
+      <button class="link-button" data-action="device" data-kind="reboot" data-id="${d.id}" ${off}>Herstarten</button>
+    </div>
+    <h3 class="tools-h">Logboek</h3>${logList(d.logs, `dl-${d.id}`)}${state.session.admin ? `<a href="/admin/${d.id}" data-route class="link-button">Volledig logboek →</a>` : ''}
+    <h3 class="tools-h">Firmware</h3>
+    <p class="small-copy">Updates komen vanzelf via PostFax. Heeft iemand je een firmwarebestand gestuurd? Open de hotspot, ga naar <code>192.168.4.1</code> en kies onderaan <b>Geavanceerd → Firmware installeren</b>. Gebruik alleen een bestand voor <b>${esc(d.board || 'jouw board')}</b>.</p>
+    <h3 class="tools-h">Opruimen</h3>
+    <div class="actions">${d.queue.length ? `<button class="link-button" data-action="device" data-kind="discard_all" data-id="${d.id}">Alle post weggooien</button>` : ''}<button class="link-button danger" data-action="device" data-kind="remove" data-id="${d.id}">Printer ontkoppelen</button></div>
+  </details>`;
+}
+function deviceCard(d) {
+  return `<div class="device" id="device-${d.id}">${statusCard(d)}${settingsPanel(d)}${wifiPanel(d)}${toolsPanel(d)}</div>`;
 }
 const devicesHtml = () => state.devices.map(deviceCard).join('');
 const setupSteps = () => `<ol class="setup-steps">
@@ -236,21 +381,27 @@ function lastFriend() {
 }
 function buttonGuide() {
   const friend = lastFriend(), name = friend ? esc(firstName(friend)) : 'je vriend';
+  const mine = state.devices.find(d => d.designated) || state.devices[0], set = mine ? settingsOf(mine) : {};
+  const wave = set.wave_to && state.friends.find(f => f.id === set.wave_to);
+  // The legend follows this printer's own colour for "post waiting".
+  const legend = LEDS.filter(l => l.short).map(l => ['Post wacht', 'Bezig met printen'].includes(l.label) && set.mail_color ? {...l, color:set.mail_color, effect:l.label === 'Post wacht' ? (set.mail_effect || 'solid') : l.effect} : l);
   return `<section class="panel button-guide"><h2>KNOP &amp; LED.</h2>
     <div class="guide-grid"><dl class="press-list">
-      ${presses(name).map(p => `<dt>${pressChip(p)}</dt><dd>${p.text}</dd>`).join('')}
+      ${presses(wave ? esc(firstName(wave)) : name).map(p => `<dt>${pressChip(p)}</dt><dd>${p.text}</dd>`).join('')}
     </dl><ul class="led-legend">
-      ${LEDS.filter(l => l.short).map(l => `<li>${ledDot(l)}${l.label}</li>`).join('')}
-    </ul></div>
-    <p class="guide-more"><a href="/handleiding" data-route>Hele handleiding</a></p></section>`;
+      ${legend.map(l => `<li>${ledDot(l)}${l.label}</li>`).join('')}
+    </ul></div></section>`;
 }
+// The way to the manual: big, because that is where most answers are.
+const helpBanner = () => `<a class="help-banner" href="/handleiding" data-route><span class="help-q" aria-hidden="true">?</span><span><small>Hulp nodig?</small><strong>HANDLEIDING &amp; PROBLEMEN OPLOSSEN →</strong></span></a>`;
 function printerPage() {
   const code = new URLSearchParams(location.search).get('code') || '', has = state.devices.length > 0;
-  if (!has) return `<div class="page narrow">${pageTop('PRINTER KOPPELEN.')}<section class="panel add-printer first" id="printer-add">${addPrinterHtml(code)}</section></div>`;
+  if (!has) return `<div class="page narrow">${pageTop('PRINTER KOPPELEN.')}<section class="panel add-printer first" id="printer-add">${addPrinterHtml(code)}</section>${helpBanner()}</div>`;
   return `<div class="page narrow">${pageTop('PRINTER.')}
     <div id="printer-next">${nextStepHtml()}</div>
     <div id="printer-devices">${devicesHtml()}</div>
-    ${buttonGuide()}
+    ${helpBanner()}
+    <div id="printer-guide">${buttonGuide()}</div>
     <details class="add-more" data-key="add-printer" ${code ? 'open' : ''}><summary>Nog een printer koppelen</summary><section class="panel add-printer" id="printer-add">${addPrinterHtml(code)}</section></details></div>`;
 }
 // A new account's next step after the printer: a friend to send to.
@@ -424,6 +575,8 @@ async function go(url, replace = false) {
   if (token !== go.token) return;
   paint({refresh: instant});
   if (!instant) window.scrollTo({top:0});
+  // /handleiding#hg-hulp and the like: jump to that part once it is on the page.
+  if (target.hash) document.getElementById(decodeURIComponent(target.hash.slice(1)))?.scrollIntoView();
 }
 // A thin bar along the top while the server answers. It only shows when that takes a moment.
 function loading() {
@@ -466,6 +619,7 @@ async function tick() {
     if (r === '/simulator' && state.session.simulator) { state.sims = await api('/api/dev/sim'); patch('#sim-content', simCards()); }
     shell();
     patch('#printer-devices', devicesHtml());
+    patch('#printer-guide', buttonGuide());
     patch('#printer-next', nextStepHtml());
     patch('#printer-unclaimed', unclaimedHtml());
     patch('#sent-list', sentList());
@@ -482,6 +636,17 @@ const DEVICE_CONFIRM = {
   discard_all: ['Alle post weggooien?', 'De wachtende post wordt niet meer geprint. Dit kun je niet terugdraaien.'],
 };
 const DEVICE_DONE = {identify:'Kijk naar je printer: de led knippert.', get_state:'Status opgevraagd.', ping:'Ping verstuurd.', reboot:'Herstart verstuurd.', open_portal:'Hotspot gaat open.', remove:'Printer ontkoppeld.', discard_all:'Post weggegooid.', print_all:'Daar komt je post.'};
+const SETTING_DONE = {led_max:'Helderheid aangepast.', mail_color:'Kleur aangepast.', mail_effect:'Aangepast.', power_save:null, quiet:null, wave_to:'Opgeslagen.'};
+// Save printer settings. The page shows the new value at once; the printer confirms it in its next report.
+async function saveSetting(id, changes) {
+  await api(`/api/devices/${encodeURIComponent(id)}/settings`, changes);
+  const mine = optimistic.get(id) || {};
+  for (const [key, value] of Object.entries(changes)) mine[key] = {value, at: Date.now()};
+  optimistic.set(id, mine);
+  await loadSnapshot(); patch('#printer-devices', devicesHtml()); patch('#printer-guide', buttonGuide());
+  const [key, value] = Object.entries(changes)[0];
+  toast(key === 'power_save' ? (value ? 'Zuinig printen staat aan.' : 'Zuinig printen staat uit.') : key === 'quiet' ? (value.on ? `Nachtrust van ${hhmm(value.from)} tot ${hhmm(value.to)}.` : 'Nachtrust staat uit.') : SETTING_DONE[key] || 'Opgeslagen.');
+}
 const actions = {
   ...adminActions,
   ...guideActions,
@@ -521,6 +686,31 @@ const actions = {
     await loadSnapshot(); patch('#printer-devices', devicesHtml());
     toast(b.checked ? 'Automatisch printen staat aan.' : 'Automatisch printen staat uit: jij drukt op de knop.');
   },
+  setting: async b => {
+    const raw = b.dataset.value, value = raw === 'true' ? true : raw === 'false' ? false : /^\d+$/.test(raw) ? Number(raw) : raw;
+    await saveSetting(b.dataset.id, {[b.dataset.key]: value});
+  },
+  'setting-switch': async b => saveSetting(b.dataset.id, {[b.dataset.key]: b.checked}),
+  'quiet-toggle': async b => {
+    const d = state.devices.find(x => x.id === b.dataset.id), q = settingsOf(d).quiet || {from:1380, to:420};
+    await saveSetting(b.dataset.id, {quiet: {on: b.checked, from: q.from ?? 1380, to: q.to ?? 420}});
+  },
+  'export-logs': async b => {
+    const d = state.devices.find(x => x.id === b.dataset.id);
+    const rows = await api(`/api/devices/${encodeURIComponent(d.id)}/logs?limit=1000`);
+    const iso = t => new Date(Number(t)).toLocaleString('sv-SE').replace('T', ' ');
+    const text = ['PostFax-logboek', ...deviceFacts(d).map(([k, v]) => `${k}: ${v}`), `Geëxporteerd: ${iso(Date.now())}`, '',
+      ...rows.slice().reverse().map(l => `${iso(l.at)}  ${l.source === 'device' ? 'printer' : 'cloud  '}  ${({info:'i', warn:'w', error:'e'})[l.level] || l.level}  ${l.message}`)].join('\n');
+    const url = URL.createObjectURL(new Blob([text + '\n'], {type:'text/plain;charset=utf-8'}));
+    const a = Object.assign(document.createElement('a'), {href:url, download:`postfax-logboek-${d.id}-${new Date().toISOString().slice(0, 10)}.txt`});
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast(`${rows.length} regels geëxporteerd.`);
+  },
+  'copy-facts': async b => {
+    const d = state.devices.find(x => x.id === b.dataset.id);
+    await copyText(deviceFacts(d).map(([k, v]) => `${k}: ${v}`).join('\n'));
+  },
   resolve: async b => {
     const kind = b.dataset.kind;
     if (kind === 'discard' && !(await confirmAction('Weggooien?', 'Deze post wordt niet meer geprint.', 'Weggooien'))) return;
@@ -544,6 +734,8 @@ const actions = {
   },
   'wave-close': async () => $('#wave-dialog').close(),
   'printed-close': async () => $('#printed-dialog').close(),
+  'view-slip': async b => { const m = state.dispatch.find(x => x.id === b.dataset.id); if (m) showSlip(m); },
+  'slip-close': async () => $('#slip-dialog').close(),
   'sim-control': async b => {
     await api(`/api/dev/sim/${b.dataset.id}/control`, {action:b.dataset.kind});
     state.sims = await api('/api/dev/sim'); patch('#sim-content', simCards());
@@ -608,7 +800,16 @@ document.addEventListener('click', async event => {
   finally { clearTimeout(slow); done(); button.classList.remove('busy'); if (button.isConnected) button.disabled = false; }
 });
 document.addEventListener('input', event => {
-  if (event.target.id !== 'user-search') return;
+  const el = event.target;
+  if (el.dataset.mailColor !== undefined) {
+    // Preview while the picker is open; the change event saves it.
+    const hex = el.value.toUpperCase(), label = el.closest('.swatch');
+    label.style.setProperty('--sw', hex);
+    const warn = $(`#color-warn-${CSS.escape(el.dataset.id)}`);
+    if (warn) warn.textContent = colorWarning(hex)?.text || '';
+    return;
+  }
+  if (el.id !== 'user-search') return;
   state.search = event.target.value;
   clearTimeout(state.searchTimer);
   state.searchTimer = setTimeout(async () => {
@@ -619,6 +820,19 @@ document.addEventListener('change', async event => {
   const el = event.target;
   try {
     if (el.dataset.actionChange) await adminChanges[el.dataset.actionChange]?.(el);
+    if (el.dataset.quiet) {
+      const d = state.devices.find(x => x.id === el.dataset.id), q = {...(settingsOf(d).quiet || {}), on:true};
+      q[el.dataset.quiet] = Number(el.value);
+      if (q.from === q.to) throw new Error('Kies een begin- en eindtijd die verschillen.');
+      el.blur(); await saveSetting(d.id, {quiet:{on:true, from:q.from ?? 1380, to:q.to ?? 420}});
+    }
+    if (el.dataset.mailColor !== undefined) {
+      const hex = el.value.toUpperCase(), warn = colorWarning(hex);
+      el.blur();
+      if (warn?.block) { patch('#printer-devices', devicesHtml()); throw new Error(warn.text); }
+      await saveSetting(el.dataset.id, {mail_color: hex});
+    }
+    if (el.dataset.waveTo !== undefined) { el.blur(); await saveSetting(el.dataset.id, {wave_to: el.value || null}); }
     if (el.id === 'avatar-upload') { state.avatar = await imageFile(el.files[0], 400); $('#avatar-info').textContent = 'Nieuwe foto gekozen. Klik op Opslaan.'; }
   } catch (e) { toast(e.message, 'error'); }
 });
@@ -643,6 +857,7 @@ $('#wave-dialog').addEventListener('close', async () => {
   shell(); patch('#friends-content', friendsContent());
 });
 $('#wave-dialog').addEventListener('click', event => { if (event.target.id === 'wave-dialog') event.target.close(); });
+$('#slip-dialog').addEventListener('click', event => { if (event.target.id === 'slip-dialog') event.target.close(); });
 $('#printed-dialog').addEventListener('click', event => { if (event.target.id === 'printed-dialog') event.target.close(); });
 window.addEventListener('popstate', async () => { try { await go(location.href, true); } catch (e) { toast(e.message, 'error'); } });
 window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); deferredInstall = event; });
@@ -653,6 +868,7 @@ try {
   setCsrf(state.session.csrf);
   await loadData();
   paint();
+  if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
   setInterval(tick, 5000);
 } catch (e) {
   $('#main').innerHTML = `<div class="page"><h1>ER GING IETS MIS.</h1><p>${esc(e.message)}</p><a class="button" href="${esc(location.href)}">Opnieuw</a></div>`;

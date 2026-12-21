@@ -94,7 +94,7 @@ export const ledInfo = desired => {
   if (effect !== 'off') {
     if (c === '#FFFFFF') label = effect === 'breathe' ? 'Wit ademend: wacht op koppeling' : 'Wit';
     else if (c === '#00CC66') label = effect === 'solid' ? 'Groen: er wacht post' : 'Groen ademend: aan het printen';
-    else label = `${effect} ${c}`;
+    else label = effect === 'solid' ? `Brandt ${c}: er wacht post` : effect === 'breathe' ? `Ademt ${c}` : `${effect} ${c}`;
   }
   return {effect, color: effect === 'off' ? '#3a3a3a' : c, label};
 };
@@ -126,5 +126,6 @@ export const icons = {
   friends: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c3 0 5 1.8 5 5"/></svg>',
   sent: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h12v19l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>',
   printer: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6"/><rect x="2.5" y="9" width="19" height="8" rx="1.5"/><path d="M7 14h10v7H7z"/><circle cx="18" cy="12" r=".6"/></svg>',
+  wifi: '<svg class="wifi-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5 12a10 10 0 0 1 14 0"/><path d="M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1.3"/></svg>',
   admin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4.2 4.2 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4.2 4.2 0 0 0 5.4-5.4l-2.7 2.7-2.4-.6-.6-2.4z"/></svg>',
 };

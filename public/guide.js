@@ -35,8 +35,8 @@ export const pressChip = p => `<span class="press${p.hold ? ' hold' : ''}">${p.k
 const host = origin => { try { return new URL(origin).host; } catch { return origin; } };
 // The hotspot page already holds the right address unless this site runs somewhere else.
 export function apiFieldHtml(origin) {
-  if (origin === DEFAULT_API) return 'Laat <strong>PostFax API</strong> staan zoals het is.';
-  return `Vul bij <strong>PostFax API</strong> in: <code>${esc(origin)}</code> <button class="link-button" data-action="copy" data-text="${esc(origin)}">Kopieer</button>`;
+  if (origin === DEFAULT_API) return '';
+  return `Deze site draait ergens anders: open onderaan <strong>Geavanceerd → Server</strong> en vul in: <code>${esc(origin)}</code> <button class="link-button" data-action="copy" data-text="${esc(origin)}">Kopieer</button>`;
 }
 
 // A drawn QR code. It only looks like one: the real codes are on the printed slips.
@@ -70,7 +70,7 @@ function setupSection(origin) {
     [printer(blue), 'Zet hem aan.', 'De led wordt blauw: de hotspot <strong>Slip-XXXX</strong> is open.'],
     [printer(blue, setupSlip(), 'printing'), 'Druk op de knop.', 'Eén keer. Er komt een bon uit met het wifi-wachtwoord en een QR om te scannen.'],
     [phone(`<div class="hg-bar">Wifi</div><ul class="hg-wifi"><li>Thuis</li><li class="on">Slip-XXXX <span>✓</span></li><li>Buren-5G</li></ul>`), 'Verbind met <span class="nowrap">Slip-XXXX.</span>', 'De instelpagina opent vanzelf. Zo niet: ga naar <code>192.168.4.1</code>.'],
-    [phone(`<div class="hg-bar">Slip</div><div class="hg-form"><span>Thuis</span><span>••••••••</span><label>PostFax API</label><span>${esc(host(origin))}</span><b>Save</b></div>`), 'Kies je wifi.', `Wachtwoord erbij. ${apiFieldHtml(origin)} Dan Save.`],
+    [phone(`<div class="hg-bar">Postfax</div><div class="hg-form"><label>Netwerk</label><span>Thuis</span><label>Wachtwoord</label><span>••••••••</span><b>Opslaan</b></div>`), 'Kies je wifi.', `Tik op je netwerk, vul het wachtwoord in en tik op Opslaan. ${apiFieldHtml(origin)}`],
   ];
   return `<section class="hg-sec" id="hg-aan"><h2 class="bar">AANZETTEN</h2>
     <ol class="hg-strip">${steps.map(([art, title, text], i) => `<li><div class="hg-art">${art}</div><span class="hg-n">${i + 1}</span><h3>${title}</h3><p>${text}</p></li>`).join('')}</ol>
@@ -154,29 +154,74 @@ function paperSection() {
   </section>`;
 }
 
+function hotspotSection() {
+  const blue = ledOf('Hotspot open');
+  return `<section class="hg-sec" id="hg-hotspot"><h2 class="bar">DE HOTSPOT</h2>
+    <div class="hg-two">
+      <div class="hg-hotspot-art">${printer(blue)}<span class="hg-waves" aria-hidden="true"><i></i><i></i><i></i></span>${phone(`<div class="hg-bar">Wifi</div><ul class="hg-wifi"><li>Thuis</li><li class="on">Slip-XXXX <span>✓</span></li><li>Buren-5G</li></ul>`)}</div>
+      <div class="hg-explain">
+        <p class="hg-lead"><strong>De hotspot is een eigen wifi-netwerkje van je printer.</strong> Het heet <b>Slip-XXXX</b>: de laatste vier tekens van je printer. Je gebruikt het maar voor één ding: je printer vertellen met welk wifi hij moet verbinden.</p>
+        <h3 class="hg-h3">Wanneer?</h3>
+        <ul class="hg-facts">
+          <li><strong>De eerste keer.</strong> Hij kent nog geen wifi, dus de hotspot gaat vanzelf open.</li>
+          <li><strong>Nieuw wifi.</strong> Nieuwe router, ander wachtwoord, of de printer gaat mee naar een ander huis.</li>
+        </ul>
+        <h3 class="hg-h3">Zo open je hem</h3>
+        <ul class="hg-facts">
+          <li>Houd de knop <strong>5 tellen</strong> vast, of kies op de site <strong>Printer → Wifi → Ander wifi kiezen</strong>. De led ademt blauw.</li>
+          <li>Wachtwoord nodig? <strong>Druk één keer kort</strong>: hij print een bon met het wachtwoord en een QR om te scannen.</li>
+          <li>Verbind je telefoon met Slip-XXXX. De pagina opent vanzelf; zo niet, ga naar <code>192.168.4.1</code>.</li>
+        </ul>
+        <h3 class="hg-h3">Zo sluit je hem</h3>
+        <ul class="hg-facts">
+          <li>Kies een wifi en tik op Opslaan: hij verbindt en de led gaat uit.</li>
+          <li>Per ongeluk open? Houd de knop <strong>2 tellen</strong> vast. Of wacht 3 minuten: dan probeert hij zelf je oude wifi weer.</li>
+        </ul>
+        <p class="small-copy muted">Op de hotspotpagina kies je alleen wifi; je kunt er niets kapotmaken. Alle andere instellingen staan op de site, bij Printer. Onderaan de hotspotpagina zit <b>Geavanceerd</b>: printerinfo, het logboek en firmware. Dat heb je normaal niet nodig.</p>
+      </div>
+    </div>
+  </section>`;
+}
+
+// One problem: what you see, then what to do, step by step.
+const problem = (key, icon, title, steps, extra = '') => `<details class="hg-q" data-key="hg-q-${key}"><summary>${icon}<strong>${title}</strong></summary><ol>${steps.map(t => `<li>${t}</li>`).join('')}</ol>${extra}</details>`;
 function troubleSection() {
-  const rows = [
-    [ledDot(ledOf('Geen wifi')), 'Rood', 'Geen wifi. Hij blijft het opgeslagen wifi proberen. Ander wifi? Houd de knop 5 tel vast.'],
-    [ledDot(ledOf('Geen server')), 'Oranje', 'Wifi werkt, PostFax niet. Meestal is het zo weer goed.'],
-    ['<span class="led-dot" style="--led:#FF0000"></span>', 'Rode flits na een druk', 'Hij was offline en deed niets. Druk opnieuw als hij weer verbonden is.'],
-    [ledDot(ledOf('Hotspot open')), 'Blauw, maar niet nodig', 'Houd de knop 2 tel vast. Of wacht: na 3 minuten probeert hij zelf je wifi weer.'],
-    ['<span class="hg-ico">↻</span>', 'Herstart tijdens het printen', 'De voeding is te zwak. Gebruik een adapter van minstens 2 A.'],
-    ['<span class="hg-ico">□</span>', 'Lege bon', 'De rol zit andersom.'],
-  ];
-  return `<section class="hg-sec" id="hg-hulp"><h2 class="bar">PROBLEMEN</h2>
-    <dl class="hg-trouble">${rows.map(([icon, title, text]) => `<div><dt>${icon}<strong>${title}</strong></dt><dd>${text}</dd></div>`).join('')}</dl>
+  const dot = label => ledDot(ledOf(label)), ico = c => `<span class="hg-ico">${c}</span>`;
+  return `<section class="hg-sec" id="hg-hulp"><h2 class="bar">PROBLEMEN OPLOSSEN</h2>
+    <p class="hg-lead">Kijk eerst naar de led: die vertelt bijna altijd wat er is. Tik op een probleem voor de oplossing.</p>
+    <h3 class="hg-h3">Verbinding</h3>
+    <div class="hg-qs">
+      ${problem('rood', dot('Geen wifi'), 'Led ademt rood: geen wifi', ['Wacht een paar minuten: hij blijft het opgeslagen wifi zelf proberen, ook na een stroomstoring van de router.', 'Doet je wifi het wel op je telefoon? Zet de printer dan dichter bij de router.', 'Nieuw wifi of ander wachtwoord? Open de hotspot (knop 5 tellen vasthouden) en kies opnieuw.'])}
+      ${problem('oranje', dot('Geen server'), 'Led ademt oranje: geen server', ['Het wifi werkt, maar PostFax is even niet bereikbaar. Meestal is dat binnen een paar minuten over.', 'Duurt het langer dan een uur? Trek de stekker eruit, wacht 10 tellen en zet hem terug.', 'Werkt het internet in huis wel? Probeer een website op je telefoon, via hetzelfde wifi.'])}
+      ${problem('offline', ico('?'), 'De site zegt offline, maar de led is uit', ['Is de stekker erin en zit de kabel goed vast? Een led die helemaal uit is, kan ook betekenen: geen stroom.', 'Druk één keer op de knop. Flitst de led wit of rood? Dan heeft hij stroom; rood betekent dat hij nog geen verbinding heeft.', 'Geen flits? Probeer een andere adapter of kabel.'])}
+      ${problem('nopage', dot('Hotspot open'), 'De hotspotpagina opent niet', ['Controleer dat je telefoon echt met <b>Slip-XXXX</b> verbonden is (en niet terugsprong naar je eigen wifi).', 'Zet mobiele data even uit: sommige telefoons gaan anders via 4G.', 'Open een browser en ga naar <code>192.168.4.1</code>.', 'Zegt je telefoon "geen internet, verbonden blijven?": kies verbonden blijven.'])}
+      ${problem('nowifi', ico('≋'), 'Mijn wifi staat er niet bij', ['De printer kan alleen <b>2,4 GHz</b>-wifi. Netwerken die alleen 5 GHz zijn (vaak met "5G" in de naam) ziet hij niet.', 'Tik op de pagina op <b>Opnieuw zoeken</b>, of zet de printer dichter bij de router.', 'Verborgen netwerk? Typ de naam zelf in bij Netwerk.'])}
+      ${problem('pass', ico('🔑'), 'Wachtwoord van de hotspot kwijt', ['Druk terwijl de led blauw ademt één keer kort op de knop: hij print een bon met het wachtwoord en een QR-code.'])}
+    </div>
+    <h3 class="hg-h3">Printen</h3>
+    <div class="hg-qs">
+      ${problem('restart', ico('↻'), 'Hij herstart tijdens het printen', ['Dit is bijna altijd de voeding: een thermische printer trekt veel stroom bij donkere stukken, zoals foto’s.', 'Gebruik een adapter van <b>minstens 2 A</b> en een korte, dikke kabel. Een telefoonlader is vaak te zwak.', 'Zet op de site <b>Printer → Instellingen → Zuinig printen</b> aan. Dat is trager, maar trekt minder stroom.', 'Je post gaat niet verloren: hij staat weer klaar. Druk opnieuw als het probleem is opgelost.'])}
+      ${problem('notout', dot('Post wacht'), 'Er wacht post, maar er komt niets uit', ['Druk één keer op de knop. Twee keer snel? Dan print hij alles.', 'Staat <b>Nachtrust</b> aan? Dan print hij ’s nachts niets vanzelf. Kijk bij Printer → Instellingen.', 'Is het papier op? Op de site staat dat bij Printer, onder Papier.'])}
+      ${problem('blank', ico('□'), 'Er komt een lege bon uit', ['De rol zit andersom. Thermisch papier kleurt maar aan één kant: de glanzende kant moet naar de printkop.'])}
+      ${problem('half', ico('✂'), 'De bon stopt halverwege', ['Druk op de knop: hij print het bericht opnieuw.', 'Gebeurt het vaak? Kijk dan bij "Hij herstart tijdens het printen" en bij het wifi-signaal op de site.'])}
+    </div>
+    <h3 class="hg-h3">Instellen</h3>
+    <div class="hg-qs">
+      ${problem('bright', ico('☀'), 'De led is te fel, of ik wil een andere kleur', ['Op de site, bij <b>Printer → Instellingen → Licht</b>, kies je de helderheid en de kleur als er post wacht: een snelle keuze of elke eigen kleur. Lijkt je kleur op blauw, rood, oranje, paars of roze? Dan waarschuwt de site, want die kleuren betekenen al iets.', 'Wil je ’s nachts geen licht? Zet daar ook <b>Nachtrust</b> aan.'])}
+      ${problem('help', ico('✉'), 'Iemand helpt me en vraagt om het logboek', ['Ga op de site naar <b>Printer</b> en open onderaan <b>Voor probleemoplossing</b>.', 'Tik op <b>Logboek exporteren</b> en stuur het bestand door. Met <b>Info kopiëren</b> plak je de printergegevens in een bericht.', 'Is de printer offline? Dan staat hetzelfde logboek in de printer zelf: open de hotspot en kies onderaan <b>Geavanceerd → Logboek</b>.'])}
+    </div>
     <details class="hg-reset"><summary>Alles wissen</summary>
-      <p>Houd de knop ingedrukt terwijl je de stroom erop zet, 10 tel, tot de led rood knippert. Wifi en instellingen zijn dan weg; de printer blijft van jou. Daarna stel je hem opnieuw in, vanaf stap 1.</p>
+      <p>Alleen als niets anders helpt. Houd de knop ingedrukt terwijl je de stroom erop zet, 10 tel, tot de led rood knippert. Wifi en instellingen zijn dan weg; de printer blijft van jou. Daarna stel je hem opnieuw in, vanaf stap 1.</p>
     </details>
   </section>`;
 }
 
 export function guidePage({user, friendName, origin}) {
-  const toc = [['hg-aan', 'Aanzetten'], ['hg-koppel', 'Koppelen'], ['hg-knop', 'De knop'], ['hg-led', 'De led'], ['hg-papier', 'Papier'], ['hg-hulp', 'Problemen']];
+  const toc = [['hg-hulp', 'Problemen oplossen'], ['hg-aan', 'Aanzetten'], ['hg-koppel', 'Koppelen'], ['hg-hotspot', 'De hotspot'], ['hg-knop', 'De knop'], ['hg-led', 'De led'], ['hg-papier', 'Papier']];
   return `<div class="page hg">
     <div class="page-top"><h1 class="inked">HANDLEIDING.</h1></div>
-    <nav class="hg-toc" aria-label="Inhoud">${toc.map(([id, label], i) => `<button type="button" data-action="hg-jump" data-to="${id}"><b>${i + 1}</b>${label}</button>`).join('')}</nav>
-    ${setupSection(origin)}${claimSection(origin, user)}${buttonSection(friendName || 'je vriend')}${ledSection()}${paperSection()}${troubleSection()}
+    <nav class="hg-toc" aria-label="Inhoud">${toc.map(([id, label], i) => `<button type="button" data-action="hg-jump" data-to="${id}" class="${i ? '' : 'hg-toc-help'}"><b>${i ? i : '?'}</b>${label}</button>`).join('')}</nav>
+    ${setupSection(origin)}${claimSection(origin, user)}${hotspotSection()}${buttonSection(friendName || 'je vriend')}${ledSection()}${paperSection()}${troubleSection()}
   </div>`;
 }
 

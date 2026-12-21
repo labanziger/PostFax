@@ -1,5 +1,13 @@
 # Slip / PostFax HTTPS firmware 0.5.0
 
+## What changed in 0.7.0
+
+- **A small, Dutch hotspot page in the PostFax style.** It sets up Wi-Fi and nothing else: three steps, one "Wifi kiezen" button, and a note that every other setting is on the site. The name, light, baud, heat and button fields are gone from the portal; those are set on the site, or by the `config` command.
+- **Advanced, folded away under "Geavanceerd":** printer info (`/info`), the log as a text file (`/logs.txt`, the RTC ring with "(voor herstart)" marks), server and low transmit power (`/param`), and a firmware upload (`/update`).
+- **A firmware upload through the hotspot gets the same trial as an OTA.** The page refuses a file that is not an app image for this chip or that carries another board's `POSTFAX-FW` marker. After the upload the printer has three boots to reach the server, or it rolls back. The library's erase page is gone.
+- **The busy blink and the "post waits" check follow the colour the owner picked** on the site, instead of assuming green.
+- Strings come from `include/wm_strings_postfax.h` (`WM_STRINGS_FILE`), which replaces WiFiManager's English strings and styles.
+
 ## What changed in 0.6.2
 
 - **Blank paper after a slip, for real.** `feed()` sent ESC d n, which the EM5820 ignores: every slip ended right at the head. It now sends plain LFs. The server already sends the tear-off space as LFs in `text` (with `feed_lines: 0`), so this matters for the local setup slip and for older servers.
@@ -13,7 +21,7 @@
 
 ## What changed in 0.6.0
 
-- **The light shows the printer is busy.** A print press while post is waiting (solid green) starts a green blink at once, before the cloud answers. A print command keeps it blinking until the last job is printed or failed. With nothing to print it stops after 20 s. The blink is local and sits under the system lights (no Wi-Fi, hotspot, no cloud, update).
+- **The light shows the printer is busy.** A print press while post is waiting (solid, in the owner's mail colour) starts a blink in that colour at once, before the cloud answers. A print command keeps it blinking until the last job is printed or failed. With nothing to print it stops after 20 s. The blink is local and sits under the system lights (no Wi-Fi, hotspot, no cloud, update).
 - **Five download tries per chunk** instead of three. A chunk that failed after earlier chunks printed left half a slip (`download_incomplete`).
 - **The setup slip feeds 6 lines** so it tears off cleanly. Cloud prints get their feed from the server (`feed_lines`, now 5).
 - No protocol changes: no new exchange keys or event types.

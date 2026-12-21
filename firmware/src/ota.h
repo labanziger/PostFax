@@ -15,3 +15,6 @@ const char* otaRun(const String& url, const String& sha256, uint32_t size, const
                    OtaStatusFn onStatus);
 // Outcome of the last update ("success" or "rolled_back"), reported once after boot. Empty if none.
 String otaTakeReport(String& version);
+// After an image was written another way (the hotspot's firmware page): put it on the same
+// trial as a cloud update, so it rolls back unless it reaches the cloud.
+void otaMarkPending(const String& version);

@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include "logbuf.h"
+#include "portal.h"
 #include "settings.h"
 
 namespace {
@@ -17,48 +18,26 @@ String apName;
 bool everConnected = false;
 unsigned retries = 0;
 
-WiFiManagerParameter* pName;
+// The hotspot page only chooses Wi-Fi; brightness, heat and the rest are set on the website.
+// Two settings stay here, under Geavanceerd → Server, because without them the printer may
+// never reach that website: the server address and low transmit power (some C3 boards).
 WiFiManagerParameter* pMqtt;
-WiFiManagerParameter* pLedMax;
-WiFiManagerParameter* pBaud;
-WiFiManagerParameter* pHeatOn;
-WiFiManagerParameter* pHeatDots;
-WiFiManagerParameter* pHeatTime;
-WiFiManagerParameter* pHeatInt;
-WiFiManagerParameter* pBtnNc;
 WiFiManagerParameter* pLowTx;
 
-const char* CHECKBOX = "type=\"checkbox\" style=\"width:auto\"";
-const char* CHECKBOX_ON = "type=\"checkbox\" style=\"width:auto\" checked";
+const char* CHECKBOX = "type=\"checkbox\"";
+const char* CHECKBOX_ON = "type=\"checkbox\" checked";
 
 void applyTxPower() {
   if (settings.lowTxPower) WiFi.setTxPower(WIFI_POWER_8_5dBm);
 }
 
-WiFiManagerParameter* checkbox(const char* id, const char* label, bool on) {
-  return new WiFiManagerParameter(id, label, "1", 2, on ? CHECKBOX_ON : CHECKBOX, WFM_LABEL_AFTER);
-}
-
-WiFiManagerParameter* number(const char* id, const char* label, long value, int len) {
-  return new WiFiManagerParameter(id, label, String(value).c_str(), len, "type=\"number\"");
-}
-
 void onParamsSaved() {
-  settings.name = pName->getValue();
   settings.mqttUrl = pMqtt->getValue();
   settings.mqttUrl.trim();
   if (!settings.mqttUrl.length()) settings.mqttUrl = SLIP_DEFAULT_MQTT_URL;
-  settings.ledMax = constrain(atoi(pLedMax->getValue()), 0, 255);
-  long baud = atol(pBaud->getValue());
-  if (baud >= 1200 && baud <= 921600) settings.printerBaud = baud;
-  settings.heatEnabled = strlen(pHeatOn->getValue()) > 0;
-  settings.heatDots = constrain(atoi(pHeatDots->getValue()), 0, 255);
-  settings.heatTime = constrain(atoi(pHeatTime->getValue()), 0, 255);
-  settings.heatInterval = constrain(atoi(pHeatInt->getValue()), 0, 255);
-  settings.buttonNormallyClosed = strlen(pBtnNc->getValue()) > 0;
   settings.lowTxPower = strlen(pLowTx->getValue()) > 0;
   settingsSave();
-  logf('i', "Instellingen opgeslagen via de hotspot.");
+  logf('i', "Server of zendvermogen gewijzigd via de hotspot.");
   if (callbacks.settingsSaved) callbacks.settingsSaved();
 }
 
@@ -90,23 +69,23 @@ void netBegin(bool forcePortal, const NetCallbacks& cb) {
   WiFi.setHostname(settings.deviceId.c_str());
   WiFi.setAutoReconnect(true);
 
-  pName = new WiFiManagerParameter("name", "Naam van dit apparaat", settings.name.c_str(), 32);
-  pMqtt = new WiFiManagerParameter("mqtt", "PostFax API (https://production-hostname)",
+  pMqtt = new WiFiManagerParameter("mqtt", "PostFax-server (laat staan, tenzij iemand je een ander adres gaf)",
                                    settings.mqttUrl.c_str(), 128);
-  pLedMax = number("led_max", "Maximale helderheid LED (0-255)", settings.ledMax, 4);
-  pBaud = number("baud", "Baudrate printer (standaard 9600)", settings.printerBaud, 7);
-  pHeatOn = checkbox("heat_on", "Printerwarmte instellen (ESC 7)", settings.heatEnabled);
-  pHeatDots = number("heat_dots", "Heating dots", settings.heatDots, 4);
-  pHeatTime = number("heat_time", "Heating time", settings.heatTime, 4);
-  pHeatInt = number("heat_int", "Heating interval", settings.heatInterval, 4);
-  pBtnNc = checkbox("btn_nc", "Knop opent bij indrukken (normally closed)", settings.buttonNormallyClosed);
-  pLowTx = checkbox("low_tx", "Laag zendvermogen (LOLIN C3 Mini v1.0)", settings.lowTxPower);
-  for (auto* p : {pName, pMqtt, pLedMax, pBaud, pHeatOn, pHeatDots, pHeatTime, pHeatInt, pBtnNc, pLowTx})
-    wm.addParameter(p);
+  pLowTx = new WiFiManagerParameter("low_tx", "Laag zendvermogen (alleen als wifi met een LOLIN C3 Mini niet lukt)", "1", 2,
+                                    settings.lowTxPower ? CHECKBOX_ON : CHECKBOX, WFM_LABEL_AFTER);
+  wm.addParameter(pMqtt);
+  wm.addParameter(pLowTx);
 
-  std::vector<const char*> menu = {"wifi", "param", "info", "update", "restart"};
+  wm.setParamsPage(true);  // the two settings above only on /param, not under the Wi-Fi form
+  std::vector<const char*> menu = {"custom"};  // portal.cpp: steps, the Wi-Fi button, Geavanceerd
   wm.setMenu(menu);
-  wm.setTitle("Slip");
+  wm.setCustomMenuHTML(portalMenuHtml(apName));
+  portalInstallRoutes(wm, apName);
+  wm.setTitle("Wifi instellen");
+  wm.setShowInfoErase(false);
+  wm.setShowInfoUpdate(false);
+  wm.setRemoveDuplicateAPs(true);
+  wm.setScanDispPerc(false);
   wm.setConfigPortalBlocking(false);
   wm.setConfigPortalTimeout(0);  // we handle the idle timeout ourselves
   wm.setConnectTimeout(30);

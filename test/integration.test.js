@@ -10,7 +10,7 @@ import { maintain } from '../src/maintenance.js';
 import { hash,secret } from '../src/security.js';
 
 async function until(fn,label,timeout=16000){const start=Date.now();while(Date.now()-start<timeout){const result=await fn();if(result)return result;await delay(80);}throw new Error(`Timeout: ${label}`);}
-function client(base){let cookie='',csrf='';return {async request(url,body,method=body?'POST':'GET',expected=200){const res=await fetch(base+url,{method,headers:{'content-type':'application/json',...(cookie?{cookie}:{}),...(csrf?{'x-csrf-token':csrf}:{})},body:body?JSON.stringify(body):undefined});const set=res.headers.get('set-cookie');if(set)cookie=set.split(';')[0];const data=await res.json();if(data.csrf)csrf=data.csrf;assert.equal(res.status,expected,`${method} ${url}: ${JSON.stringify(data)}`);return data;}};}
+function client(base){let cookie='',csrf='';return {raw:url=>fetch(base+url,{headers:cookie?{cookie}:{}}),async request(url,body,method=body?'POST':'GET',expected=200){const res=await fetch(base+url,{method,headers:{'content-type':'application/json',...(cookie?{cookie}:{}),...(csrf?{'x-csrf-token':csrf}:{})},body:body?JSON.stringify(body):undefined});const set=res.headers.get('set-cookie');if(set)cookie=set.split(';')[0];const data=await res.json();if(data.csrf)csrf=data.csrf;assert.equal(res.status,expected,`${method} ${url}: ${JSON.stringify(data)}`);return data;}};}
 
 test('Werkelijke HTTP → PostgreSQL → HTTPS-polling → bitmapdownload → Slip-events keten', {timeout:180000},async t=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'postfax-test-'));
@@ -151,6 +151,31 @@ test('Werkelijke HTTP → PostgreSQL → HTTPS-polling → bitmapdownload → Sl
     assert.equal((await post(simA.token,body({...simB.state()},simA.boot))).status,403);
     assert.equal((await post(simA.token,body({...simA.state()},simB.boot))).status,403);
     assert.equal((await post('x'.repeat(43),body({...simA.state()},simA.boot))).status,401);
+  });
+  await t.test('Printerinstellingen: eigen ledkleur, logboek en verzonden voorbeelden',async()=>{
+    const url='/api/devices/'+simB.id+'/settings';
+    await eve.request(url,{mail_color:'#7A3CFF'},'POST',404);
+    await bob.request(url,{mail_color:'#000010'},'POST',400);
+    await bob.request(url,{mail_color:'red'},'POST',400);
+    await bob.request(url,{nope:1},'POST',400);
+    await bob.request(url,{mail_color:'#7a3cff',mail_effect:'breathe'});
+    const mine=(await bob.request('/api/devices')).find(d=>d.id===simB.id);
+    assert.equal(mine.settings.mail_color,'#7A3CFF');assert.equal(mine.settings.mail_effect,'breathe');
+    const sent=await message('Post in een eigen kleur.');
+    await until(()=>simB.led==='breathe'&&simB.ledColor==='#7A3CFF','led in de gekozen kleur');
+    await bob.request(url,{mail_effect:'solid'});
+    await until(()=>simB.led==='solid'&&simB.ledColor==='#7A3CFF','vaste led in de gekozen kleur');
+    await simB.control('short');await waitPrinted(sent.id);
+    const logs=await until(async()=>{const rows=await bob.request('/api/devices/'+simB.id+'/logs?limit=50');return rows.some(l=>l.message.includes('Instellingen door @bob'))&&rows;},'instellingen in het logboek');
+    assert.ok(logs.length<=50);
+    await eve.request('/api/devices/'+simB.id+'/logs','', 'GET',404);
+    // The sender keeps a small picture of what was sent; the content itself is gone.
+    const png=await alice.raw('/api/messages/'+sent.id+'/preview.png');
+    assert.equal(png.status,200);assert.equal(png.headers.get('content-type'),'image/png');
+    assert.deepEqual([...new Uint8Array(await png.arrayBuffer()).slice(0,4)],[0x89,0x50,0x4e,0x47]);
+    assert.equal((await bob.raw('/api/messages/'+sent.id+'/preview.png')).status,404);
+    assert.ok((await alice.request('/api/dispatch')).some(m=>m.id===sent.id&&m.preview));
+    await bob.request(url,{mail_color:'#00CC66',mail_effect:'solid'});
   });
   await t.test('Herstart bewaart accounts en pending post; reconnect geeft geen printautorisatie',async()=>{
     const pending=await message('Ook een serverherstart kan deze post niet weggooien.');
