@@ -20,6 +20,7 @@ import { DevPrinter } from './dev-printer.js';
 import {deviceHttpRouter} from './device-http.js';
 import {maintenanceRouter,upkeep} from './maintenance.js';
 import {waveRoutes} from './features/waves.js';
+import { groupRoutes } from './features/groups.js';
 import {durableLimiter} from './rate-limit.js';
 
 const username=z.string().trim().toLowerCase().pipe(z.string().regex(/^[a-z0-9_]{3,24}$/,'Gebruik 3–24 kleine letters, cijfers of underscores.'));
@@ -109,7 +110,7 @@ export function createApp(service,config,simulators=new Map()) {
       info:{mac:s.mac||null,ip:s.ip||null,chip:s.chip||null,uptime_ms:s.uptime_ms??null,free_heap:s.free_heap??null,reset_label:resetReasons[s.reset_reason]??null,connected_at:Number(d.connected_at||0),created_at:Number(d.created_at||0)},
     };
   };
-  const queueOf=deviceId=>db.rows("SELECT m.id,m.state,m.height,m.created_at,m.error,m.attempts,u.username AS sender,u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.device_id=$1 AND m.kind='personal' AND m.state NOT IN ('printed','discarded') ORDER BY m.position",[deviceId]);
+  const queueOf=deviceId=>db.rows("SELECT m.id,m.state,m.height,m.created_at,m.error,m.attempts,m.group_name,u.username AS sender,u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.device_id=$1 AND m.kind='personal' AND m.state NOT IN ('printed','discarded') ORDER BY m.position",[deviceId]);
   const numbers=(row,...keys)=>{for(const key of keys)if(row[key]!=null)row[key]=Number(row[key]);return row;};
   const logsOf=(deviceId,limit=20,before=null)=>db.rows(`SELECT id,at,source,level,message FROM device_logs WHERE device_id=$1${before?' AND id<$3':''} ORDER BY id DESC LIMIT $2`,before?[deviceId,limit,before]:[deviceId,limit]).catch(()=>[]);
   const myDevices=async userId=>{
@@ -178,7 +179,7 @@ export function createApp(service,config,simulators=new Map()) {
     await new Promise((resolve,reject)=>req.session.destroy(e=>e?reject(e):resolve()));
     res.clearCookie('postfax.sid');res.json({ok:true});
   }));
-  app.patch('/api/me',auth,requestLimiter(20),asyncRoute(async(req,res)=>{
+  app.patch('/api/me',auth,asyncRoute(async(req,res)=>{
     const data=z.object({display_name:z.string().trim().min(1).max(48),bio:z.string().max(280),discoverable:z.boolean(),avatar:z.string().nullable().optional()}).parse(req.body);
     let avatar=req.user.avatar;
     if(data.avatar===null)avatar=null;
@@ -201,13 +202,14 @@ export function createApp(service,config,simulators=new Map()) {
   const friendsOf=userId=>db.rows("SELECT u.id,u.username,u.display_name,u.bio,u.avatar,r.state AS relationship,r.requester,r.blocked_by,(d.id IS NOT NULL) AS has_printer,coalesce(d.online AND d.state_at>$2,false) AS printer_online FROM relationships r JOIN users u ON u.id=CASE WHEN r.a=$1 THEN r.b ELSE r.a END LEFT JOIN devices d ON d.owner_id=u.id AND d.designated=TRUE WHERE r.a=$1 OR r.b=$1 ORDER BY u.display_name",[userId,Date.now()-150000]);
   app.get('/api/friends',auth,asyncRoute(async(req,res)=>res.json(await friendsOf(req.user.id))));
   // Waves: registered before the generic friend actions below.
-  const {wavesOf}=waveRoutes(app,{service,db,auth,requestLimiter,asyncRoute,uuid});
-  app.post('/api/friends/:id/:action',auth,requestLimiter(30,3600000),asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.relationship(req.user.id,req.params.id,req.params.action));}));
+  const {wavesOf}=waveRoutes(app,{service,db,auth,asyncRoute,uuid});
+  const {groupsOf}=groupRoutes(app,{service,db,auth,asyncRoute,uuid,onlineSince:()=>Date.now()-150000});
+  app.post('/api/friends/:id/:action',auth,asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.relationship(req.user.id,req.params.id,req.params.action));}));
   app.get('/api/devices',auth,asyncRoute(async(req,res)=>res.json(await myDevices(req.user.id))));
   app.get('/api/devices/unclaimed',auth,asyncRoute(async(req,res)=>res.json(await unclaimedDevices())));
   app.post('/api/devices/claim',auth,requestLimiter(20,15*60000),asyncRoute(async(req,res)=>{res.json(await service.claim(req.user.id,req.body.code));}));
-  app.post('/api/devices/:id/adopt',auth,requestLimiter(20),asyncRoute(async(req,res)=>{deviceIdSchema.parse(req.params.id);res.json(await service.adopt(req.user.id,req.params.id));}));
-  app.post('/api/devices/:id/action',auth,requestLimiter(30),asyncRoute(async(req,res)=>{
+  app.post('/api/devices/:id/adopt',auth,asyncRoute(async(req,res)=>{deviceIdSchema.parse(req.params.id);res.json(await service.adopt(req.user.id,req.params.id));}));
+  app.post('/api/devices/:id/action',auth,asyncRoute(async(req,res)=>{
     const d=await owned(req),data=z.object({action:z.enum(['identify','ping','get_state','open_portal','reboot','reset_credentials','remove','print_all','auto_print','rename','discard_all']),confirm:z.boolean().optional(),enabled:z.boolean().optional(),name:z.string().trim().min(1).max(32).optional()}).parse(req.body);
     const action=data.action;
     if(['open_portal','reboot','remove','discard_all'].includes(action))requireThat(data.confirm,400,'Bevestig deze printeractie.');
@@ -253,7 +255,7 @@ export function createApp(service,config,simulators=new Map()) {
   // Printer settings for its owner. Brightness and power-saving printing go to the printer as
   // one `config` command; colour, night rest and the long-press friend are kept here.
   const hhmm=z.number().int().min(0).max(1439);
-  app.post('/api/devices/:id/settings',auth,requestLimiter(30),asyncRoute(async(req,res)=>{
+  app.post('/api/devices/:id/settings',auth,asyncRoute(async(req,res)=>{
     const d=await owned(req),data=z.object({
       led_max:z.number().int().min(8).max(255).optional(),power_save:z.boolean().optional(),
       mail_color:z.string().regex(/^#[0-9a-fA-F]{6}$/,'Kies een kleur.').refine(c=>mailColor(c),'Die kleur is te donker: de led lijkt dan uit.').transform(c=>c.toUpperCase()).optional(),mail_effect:z.enum(['solid','breathe']).optional(),
@@ -297,22 +299,26 @@ export function createApp(service,config,simulators=new Map()) {
     const d=await owned(req),limit=Math.min(1000,Math.max(1,Number(req.query.limit)||500));
     res.json((await logsOf(d.id,limit)).map(row=>numbers(row,'id','at')));
   }));
-  app.post('/api/renders',auth,requestLimiter(45),asyncRoute(async(req,res)=>{res.status(201).json(await service.createRender(req.user,req.body.blocks));}));
+  app.post('/api/renders',auth,asyncRoute(async(req,res)=>{res.status(201).json(await service.createRender(req.user,req.body.blocks));}));
   app.get('/api/renders/:id/preview',auth,asyncRoute(async(req,res)=>{
     uuid.parse(req.params.id);
     const r=await db.one('SELECT r.* FROM renders r WHERE r.id=$1 AND r.user_id=$2 AND r.expires>$3 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.render_id=r.id) AND NOT EXISTS(SELECT 1 FROM deletions d WHERE d.render_id=r.id)',[req.params.id,req.user.id,Date.now()]);
     requireThat(r,404,'Voorbeeld niet beschikbaar.');res.type('png').send(await storage.get(r.id,'png'));
   }));
-  app.post('/api/messages',auth,requestLimiter(30),asyncRoute(async(req,res)=>{
+  // To people, groups, or both. `only` repeats a send for the few it failed for.
+  // `recipient_id` is the older form, for one person.
+  app.post('/api/messages',auth,asyncRoute(async(req,res)=>{
+    const picture={bitmap:z.string().min(8).max(260000),height:z.number().int()},ids=z.array(uuid).default([]);
     const data=z.union([
-      z.object({recipient_id:uuid,bitmap:z.string().min(8).max(260000),height:z.number().int()}),
-      z.object({recipient_ids:z.array(uuid).min(1).max(10,'Kies maximaal 10 ontvangers.'),bitmap:z.string().min(8).max(260000),height:z.number().int()}),
+      z.object({recipient_id:uuid,...picture}),
       z.object({recipient_id:uuid,render_id:uuid}),
+      z.object({recipient_ids:ids,group_ids:ids,only:z.array(uuid).optional(),...picture}).refine(d=>d.recipient_ids.length+d.group_ids.length>0,'Kies eerst aan wie je het stuurt.'),
     ]).parse(req.body);
-    if(data.recipient_ids){res.status(201).json(await service.sendBitmapToMany(req.user,[...new Set(data.recipient_ids)],data.bitmap,data.height));return;}
-    res.status(201).json(data.bitmap?await service.sendBitmap(req.user,data.recipient_id,data.bitmap,data.height):await service.send(req.user.id,data.recipient_id,data.render_id));
+    if(data.render_id){res.status(201).json(await service.send(req.user.id,data.recipient_id,data.render_id));return;}
+    const {results}=await service.sendBitmap(req.user,{recipientIds:[...new Set(data.recipient_id?[data.recipient_id]:data.recipient_ids)],groupIds:[...new Set(data.group_ids)],only:data.only},data.bitmap,data.height);
+    res.status(201).json(data.recipient_id?results[0]:{results});
   }));
-  const dispatchOf=userId=>db.rows("SELECT m.id,m.state,m.created_at,m.printed_at,m.height,m.error,m.attempts,u.username AS recipient,u.display_name,EXISTS(SELECT 1 FROM message_previews p WHERE p.message_id=m.id) AS preview FROM messages m JOIN users u ON u.id=m.recipient_id WHERE m.sender_id=$1 AND m.kind='personal' ORDER BY m.position DESC LIMIT 100",[userId]);
+  const dispatchOf=userId=>db.rows("SELECT m.id,m.state,m.created_at,m.printed_at,m.height,m.error,m.attempts,m.group_name,coalesce(m.send_id,m.id) AS send_id,u.username AS recipient,u.display_name,EXISTS(SELECT 1 FROM message_previews p WHERE p.message_id=m.id) AS preview FROM messages m JOIN users u ON u.id=m.recipient_id WHERE m.sender_id=$1 AND m.kind='personal' ORDER BY m.position DESC LIMIT 300",[userId]);
   // What you sent, as an image. Only for the sender; a preview never changes, so it may be cached.
   app.get('/api/messages/:id/preview.png',auth,asyncRoute(async(req,res)=>{
     uuid.parse(req.params.id);
@@ -321,12 +327,12 @@ export function createApp(service,config,simulators=new Map()) {
     res.set('Cache-Control','private, max-age=604800').type('png').send(Buffer.from(row.png));
   }));
   app.get('/api/dispatch',auth,asyncRoute(async(req,res)=>res.json(await dispatchOf(req.user.id))));
-  app.post('/api/messages/:id/resolve',auth,requestLimiter(30),asyncRoute(async(req,res)=>{
+  app.post('/api/messages/:id/resolve',auth,asyncRoute(async(req,res)=>{
     uuid.parse(req.params.id);const data=z.object({action:z.enum(['discard','retry','printed','print']),accept_risk:z.boolean().optional()}).parse(req.body);
     res.json(await service.resolve(req.user.id,req.params.id,data.action,data.accept_risk));
   }));
   // Sender may withdraw mail that has not reached the printer yet.
-  app.post('/api/messages/:id/withdraw',auth,requestLimiter(30),asyncRoute(async(req,res)=>{
+  app.post('/api/messages/:id/withdraw',auth,asyncRoute(async(req,res)=>{
     uuid.parse(req.params.id);
     await db.tx(async tx=>{
       const m=await tx.one("SELECT * FROM messages WHERE id=$1 AND sender_id=$2 AND kind='personal'",[req.params.id,req.user.id]);
@@ -339,8 +345,8 @@ export function createApp(service,config,simulators=new Map()) {
   app.get('/api/notifications',auth,asyncRoute(async(req,res)=>res.json(await db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]))));
   app.get('/api/snapshot',auth,asyncRoute(async(req,res)=>{
     await upkeep(service);
-    const [friends,devices,dispatch,notifications,unclaimed,waves]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id)]);
-    res.json({friends,devices,dispatch,notifications,unclaimed,waves});
+    const [friends,devices,dispatch,notifications,unclaimed,waves,groups]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id),groupsOf(req.user.id)]);
+    res.json({friends,devices,dispatch,notifications,unclaimed,waves,groups});
   }));
   app.post('/api/notifications/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE notifications SET seen=TRUE WHERE user_id=$1',[req.user.id]);res.json({ok:true});}));
   // Bitmap downloads for printers. Range requests let firmware 0.3+ fetch a message in
@@ -623,7 +629,7 @@ export function createApp(service,config,simulators=new Map()) {
   const publicDir=fileURLToPath(new URL('../public/',import.meta.url));
   app.get('/sw.js',(req,res,next)=>{res.set('Cache-Control','no-cache');next();});
   app.use(express.static(publicDir,{etag:true,maxAge:0}));
-  app.get(['/','/send','/printing-room','/friends','/dispatch','/sent','/press','/printer','/account','/claim','/simulator','/handleiding','/admin','/admin/*splat'],(req,res)=>res.sendFile(path.join(publicDir,'index.html')));
+  app.get(['/','/send','/printing-room','/friends','/groep/:code','/dispatch','/sent','/press','/printer','/account','/claim','/simulator','/handleiding','/admin','/admin/*splat'],(req,res)=>res.sendFile(path.join(publicDir,'index.html')));
   app.use((err,req,res,next)=>{
     if(res.headersSent)return next(err);
     let status=err.status||500,message=err.message;

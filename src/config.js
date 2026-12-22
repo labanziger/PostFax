@@ -47,7 +47,6 @@ export async function loadConfig(overrides = {}) {
     enrollmentAllowlist: (env.ENROLLMENT_ALLOWLIST || '').split(',').map(value=>value.trim()).filter(Boolean),
     enableSimulator: env.ENABLE_SIMULATOR !== 'false' && env.NODE_ENV !== 'production',
     devPrinters: 0,
-    dailyMessageLimit: Number(env.DAILY_MESSAGE_LIMIT || 30), dailyPaperMm: Number(env.DAILY_PAPER_MM || 10000),
     gates: { firmwareContract: env.FIRMWARE_CONTRACT_VERIFIED === 'true', embeddedCa: env.DEVICE_TLS_VERIFIED === 'true', https: env.HTTPS_TLS_VERIFIED === 'true', invalidCertificateRejected: env.INVALID_CERT_REJECTION_VERIFIED === 'true', hostnameAndTime: env.HOSTNAME_TIME_VERIFIED === 'true' },
     tlsEvidence: env.TLS_TEST_EVIDENCE,
     ...overrides,

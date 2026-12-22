@@ -29,7 +29,7 @@ Express 5 + Passport Local + express-session voor gangbare sessieauthenticatie; 
 
 ## 8. Datamodel
 
-Zie `src/schema.sql`: users, sessions, relationships, devices, claims, renders, messages, batches, jobs, attempts, commands, events, notifications, deletions, releases, ota_deployments en audit. Stabiele BIGSERIAL-volgorde voor berichten. Unieke relatie per gesorteerd accountpaar, tokenhashes, een actieve job per device via partial unique index. Bitmapinhoud apart van metadata. Geen berichttekst in logtabellen.
+Zie `src/schema.sql`: users, sessions, relationships, friend_groups, friend_group_members, devices, claims, renders, messages, batches, jobs, attempts, commands, events, notifications, deletions, releases, ota_deployments en audit. Stabiele BIGSERIAL-volgorde voor berichten. Unieke relatie per gesorteerd accountpaar, tokenhashes, een actieve job per device via partial unique index. Bitmapinhoud apart van metadata. Geen berichttekst in logtabellen.
 
 ## 9. Applicatie-API
 

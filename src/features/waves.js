@@ -18,11 +18,12 @@ export const waveMethods = {
   // A wave ("zwaai"): the friend's printer glows pink for a few minutes. Sent from the app,
   // or with a long press on your own printer; a short press while it glows waves back.
   // Pure LED commands, so it works on every firmware that speaks the HTTPS protocol.
+  // A second wave within 4 s is a double tap, not a wave.
   async waveTx(tx,fromId,toId,via) {
     const [a,b]=pair(fromId,toId);
     if(fromId===toId || !(await tx.one("SELECT a FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b])))return {ok:false,reason:'not_friends'};
-    const recent=await tx.one('SELECT count(*) FILTER (WHERE created_at>$3)::int AS burst,count(*)::int AS hour FROM waves WHERE from_user=$1 AND to_user=$2 AND created_at>$4',[fromId,toId,now()-4000,now()-3600000]);
-    if(recent.burst || recent.hour>=60)return {ok:false,reason:'too_fast'};
+    const recent=await tx.one('SELECT 1 AS wave FROM waves WHERE from_user=$1 AND to_user=$2 AND created_at>$3 LIMIT 1',[fromId,toId,now()-4000]);
+    if(recent)return {ok:false,reason:'too_fast'};
     const target=await tx.one('SELECT * FROM devices WHERE owner_id=$1 AND designated=TRUE ORDER BY created_at LIMIT 1',[toId]);
     const delivered=deviceAvailable(target);
     // Mail beats waves: while post waits or prints, the printer keeps showing green (and a
@@ -87,9 +88,9 @@ export const waveMethods = {
   }
 };
 
-export function waveRoutes(app,{service,db,auth,requestLimiter,asyncRoute,uuid}) {
+export function waveRoutes(app,{service,db,auth,asyncRoute,uuid}) {
   const wavesOf=userId=>db.rows("SELECT w.id,w.via,w.delivered,w.created_at,w.seen_at,CASE WHEN w.to_user=$1 THEN 'in' ELSE 'out' END AS direction,u.id AS friend_id,u.username,u.display_name FROM waves w JOIN users u ON u.id=CASE WHEN w.to_user=$1 THEN w.from_user ELSE w.to_user END WHERE w.to_user=$1 OR w.from_user=$1 ORDER BY w.created_at DESC LIMIT 20",[userId]);
-  app.post('/api/friends/:id/wave',auth,requestLimiter(120,3600000),asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.wave(req.user.id,req.params.id));}));
+  app.post('/api/friends/:id/wave',auth,asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.wave(req.user.id,req.params.id));}));
   app.get('/api/waves',auth,asyncRoute(async(req,res)=>res.json(await wavesOf(req.user.id))));
   app.post('/api/waves/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE waves SET seen_at=$2 WHERE to_user=$1 AND seen_at IS NULL',[req.user.id,Date.now()]);res.json({ok:true});}));
   return {wavesOf};

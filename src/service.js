@@ -4,6 +4,7 @@ import { printerProfile as p, estimatedLength, validateBitmap } from './profile.
 import sharp from 'sharp';
 import { renderComposition, renderClaim, previewFromRaw } from './raster.js';
 import { waveMethods, WAVE_GLOW_MS } from './features/waves.js';
+import { groupMethods } from './features/groups.js';
 
 export { WAVE_GLOW_MS };
 
@@ -118,57 +119,59 @@ export class PostFaxService {
     return {...item,preview_url:`/api/renders/${item.id}/preview`};
   }
   // The browser renders the exact 1-bit raster; the server validates and stores it.
-  async sendBitmap(user,recipientId,base64,height) {
+  // One slip can go to several people and groups. Everyone gets a message (and print file)
+  // of their own, so printing or withdrawing one never touches another. The files upload
+  // side by side; the messages follow one by one, because a serverless instance has a
+  // single database connection. One refusal does not stop the rest.
+  async sendBitmap(user,{recipientIds=[],groupIds=[],only=null},base64,height) {
     requireThat(typeof base64==='string' && /^[A-Za-z0-9+/=]+$/.test(base64),400,'Ongeldige afdruk.');
     const bytes=Buffer.from(base64,'base64');
     requireThat(Number.isInteger(height) && height>=1 && height<=p.max_bitmap_height_px,400,'Je PostFax is te lang (maximaal 3900 rijen).');
     requireThat(bytes.length===height*p.bytes_per_row,400,'Onjuiste afdrukgrootte.');
-    const item=await this.storage.put({bytes,height});
-    try{
-      await this.db.query('INSERT INTO renders(id,user_id,height,digest,created_at,expires) VALUES($1,$2,$3,$4,$5,$6)',[item.id,user.id,item.height,item.digest,now(),now()+3600000]);
-      return await this.send(user.id,recipientId,item.id,true,{bytes,height});
-    }catch(error){
-      await this.db.query('DELETE FROM renders WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM messages WHERE render_id=$1)',[item.id]).catch(()=>{});
-      await this.storage.delete(item.id).catch(()=>{});
-      throw error;
+    const people=[...await this.audience(user,recipientIds,groupIds,only)],results=[],todo=[];
+    for(const [id,person] of people){
+      const result={recipient_id:id,name:person.name};results.push(result);
+      if(person.printer)todo.push({result,person});else result.no_printer=true;
     }
-  }
-  // One slip for several people: everyone gets a message (and print file) of their own, so
-  // printing or withdrawing one never touches another. One by one, because a serverless
-  // instance has a single database connection. One refusal does not stop the rest.
-  async sendBitmapToMany(user,recipientIds,base64,height) {
-    const results=[];let first=null;
-    for(const id of recipientIds){
-      try{results.push({recipient_id:id,...await this.sendBitmap(user,id,base64,height)});}
-      catch(error){
-        first??=error;
-        if(!(error instanceof AppError))console.error('Versturen mislukt:',error.code||error.name);
-        results.push({recipient_id:id,error:error instanceof AppError?error.message:'Versturen mislukte. Probeer het opnieuw.'});
+    requireThat(todo.length,409,'Er is nog niemand anders met een printer in deze groep.');
+    const sendId=randomUUID(),preview=await this.smallPreview(bytes,height);
+    let first=null;
+    const fail=(result,error)=>{
+      first??=error;
+      if(!(error instanceof AppError))console.error('Versturen mislukt:',error.code||error.name);
+      result.error=error instanceof AppError?error.message:'Versturen mislukte. Probeer het opnieuw.';
+    };
+    for(let i=0;i<todo.length;i+=8){
+      const part=todo.slice(i,i+8);
+      const files=await Promise.allSettled(part.map(()=>this.storage.put({bytes,height})));
+      for(const [k,{result,person}] of part.entries()){
+        if(files[k].status==='rejected'){fail(result,files[k].reason);continue;}
+        const item=files[k].value;
+        try{
+          await this.db.query('INSERT INTO renders(id,user_id,height,digest,created_at,expires) VALUES($1,$2,$3,$4,$5,$6)',[item.id,user.id,item.height,item.digest,now(),now()+3600000]);
+          Object.assign(result,await this.send(user.id,result.recipient_id,item.id,{verified:true,preview,group:person.group,sendId}));
+        }catch(error){
+          await this.db.query('DELETE FROM renders WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM messages WHERE render_id=$1)',[item.id]).catch(()=>{});
+          await this.storage.delete(item.id).catch(()=>{});
+          fail(result,error);
+        }
       }
     }
-    if(results.every(r=>r.error))throw first;
+    if(first && !results.some(r=>r.id))throw first;
     return {results};
   }
-  async send(userId,recipientId,renderId,verified=false,raw=null) {
+  async send(userId,recipientId,renderId,{verified=false,preview=null,group=null,sendId=null}={}) {
     const result=await this.db.tx(async tx=>{
       // Sending to yourself is allowed: handy to try your own printer.
-      if(userId!==recipientId){
-        const [a,b]=pair(userId,recipientId);
-        const relation=await tx.one("SELECT * FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b]);
-        requireThat(relation,403,'Alleen vrienden kunnen elkaar post sturen.');
-      }
+      requireThat(await this.mayMail(tx,userId,recipientId,group?.id),403,'Alleen vrienden kunnen elkaar post sturen.');
       const device=await tx.one('SELECT * FROM devices WHERE owner_id=$1 AND designated=TRUE',[recipientId]);
       requireThat(device,409,userId===recipientId?'Je hebt nog geen printer gekoppeld.':'Deze vriend heeft nog geen printer gekoppeld.');
       const render=await tx.one("SELECT * FROM renders WHERE id=$1 AND user_id=$2 AND purpose='personal' AND expires>$3",[renderId,userId,now()]);
       requireThat(render,400,'Voorbeeld verlopen. Probeer opnieuw te versturen.');
       requireThat(!(await tx.one('SELECT id FROM messages WHERE render_id=$1',[renderId])),409,'Deze afdruk is al verzonden.');
       if(!verified)validateBitmap(p.bitmap_width_px,render.height,await this.storage.get(render.id));
-      const quota=await tx.one("SELECT count(*)::int AS n,coalesce(sum(height),0)::bigint AS rows FROM messages WHERE sender_id=$1 AND created_at>$2",[userId,now()-86400000]);
-      const deviceQuota=await tx.one("SELECT count(*)::int AS n,coalesce(sum(height),0)::bigint AS rows FROM messages WHERE device_id=$1 AND kind='personal' AND created_at>$2",[device.id,now()-86400000]);
-      requireThat(quota.n<this.config.dailyMessageLimit && Number(quota.rows)/p.rows_per_mm+quota.n*p.paper_feed_reserve_mm+estimatedLength(render.height)<=this.config.dailyPaperMm,429,'Je dagelijkse post- of papierlimiet is bereikt.');
-      requireThat(Number(deviceQuota.rows)/p.rows_per_mm+deviceQuota.n*p.paper_feed_reserve_mm+estimatedLength(render.height)<=this.config.dailyPaperMm,429,'De dagelijkse papierlimiet van de ontvanger is bereikt.');
       const id=randomUUID(),sender=await tx.one('SELECT username FROM users WHERE id=$1',[userId]);
-      await tx.query("INSERT INTO messages(id,sender_id,recipient_id,device_id,render_id,state,height,created_at) VALUES($1,$2,$3,$4,$5,'pending',$6,$7)",[id,userId,recipientId,device.id,render.id,render.height,now()]);
+      await tx.query("INSERT INTO messages(id,sender_id,recipient_id,device_id,render_id,state,height,created_at,group_id,group_name,send_id) VALUES($1,$2,$3,$4,$5,'pending',$6,$7,$8,$9,$10)",[id,userId,recipientId,device.id,render.id,render.height,now(),group?.id??null,group?.name??null,sendId??id]);
       await tx.query('UPDATE renders SET expires=$2 WHERE id=$1',[render.id,0]);
       await this.led(tx,device.id,true);
       await this.notify(tx,recipientId,'mail_waiting');
@@ -176,15 +179,18 @@ export class PostFaxService {
       const printing=device.auto_print?await this.autoAuthorize(tx,device.id):false;
       return {id,state:printing?'authorized':'pending',auto_print:!!device.auto_print};
     });
-    await this.savePreview(result.id,raw,renderId);
+    await this.savePreview(result.id,preview,renderId);
     await this.flushLogs();
     return result;
   }
   // A copy of the slip for the sender's "Verzonden". Best effort: sending never fails on it.
-  async savePreview(messageId,raw,renderId) {
+  async smallPreview(bytes,height) {
+    try{return await sharp(await previewFromRaw(bytes,height)).png({palette:true,colours:2,compressionLevel:9}).toBuffer();}
+    catch(error){console.error('Voorbeeld maken mislukt:',error.code||error.name);return null;}
+  }
+  async savePreview(messageId,small,renderId) {
     try{
-      const png=raw?await previewFromRaw(raw.bytes,raw.height):await this.storage.get(renderId,'png');
-      const small=await sharp(png).png({palette:true,colours:2,compressionLevel:9}).toBuffer();
+      small??=await sharp(await this.storage.get(renderId,'png')).png({palette:true,colours:2,compressionLevel:9}).toBuffer();
       await this.db.query('INSERT INTO message_previews(message_id,png,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[messageId,small,now()]);
     }catch(error){console.error('Voorbeeld bewaren mislukt:',error.code||error.name);}
   }
@@ -542,12 +548,10 @@ export class PostFaxService {
         if(d.auto_print)await this.autoAuthorize(tx,d.id);
         if(!deviceReady(d) || await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[d.id]))continue;
         if(await this.otaRunning(tx,d.id))continue;
-        const job=await tx.one("SELECT j.*,m.render_id,m.height,m.sender_id,m.recipient_id,m.kind,m.position FROM jobs j JOIN messages m ON m.id=j.message_id JOIN batches b ON b.id=j.batch_id WHERE j.device_id=$1 AND j.state='authorized' AND b.state='active' ORDER BY m.position LIMIT 1",[d.id]);
+        const job=await tx.one("SELECT j.*,m.render_id,m.height,m.sender_id,m.recipient_id,m.group_id,m.kind,m.position FROM jobs j JOIN messages m ON m.id=j.message_id JOIN batches b ON b.id=j.batch_id WHERE j.device_id=$1 AND j.state='authorized' AND b.state='active' ORDER BY m.position LIMIT 1",[d.id]);
         if(!job)continue;
         if(job.kind==='personal' && job.sender_id!==job.recipient_id){
-          const [a,b]=pair(job.sender_id,job.recipient_id);
-          const friendship=await tx.one("SELECT a FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b]);
-          if(!friendship){await this.discardTx(tx,{id:job.message_id,device_id:d.id,render_id:job.render_id,state:'authorized'},'friendship_revoked');continue;}
+          if(!(await this.mayMail(tx,job.sender_id,job.recipient_id,job.group_id))){await this.discardTx(tx,{id:job.message_id,device_id:d.id,render_id:job.render_id,state:'authorized'},'friendship_revoked');continue;}
         }
         try {validateBitmap(p.bitmap_width_px,job.height,await this.storage.get(job.render_id));}
         catch {await this.stopBatch(tx,job,'bitmap_missing_or_invalid');continue;}
@@ -663,4 +667,4 @@ export class PostFaxService {
   }
 }
 // Feature modules add their methods to the service; they share its database and helpers.
-Object.assign(PostFaxService.prototype, waveMethods);
+Object.assign(PostFaxService.prototype, waveMethods, groupMethods);

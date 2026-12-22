@@ -2,10 +2,11 @@ import {$, $$, esc, api, setCsrf, toast, confirmAction, copyText, patch, logList
 import {admin, adminPage, loadAdmin, refreshAdmin, adminActions, adminForms, adminChanges} from './admin.js';
 import * as composer from './composer.js';
 import * as keepsakes from './keepsakes.js';
+import * as groups from './groups.js';
 import {guidePage, guideActions, LEDS, ledDot, presses, pressChip, apiFieldHtml} from './guide.js';
 
 const state = {
-  session:null, friends:[], devices:[], dispatch:[], unclaimed:[], users:[], sims:[], waves:[], search:'',
+  session:null, friends:[], devices:[], dispatch:[], unclaimed:[], users:[], sims:[], waves:[], groups:[], joining:null, search:'',
   thumbs:new Map(), celebrate:new Set(), shownWaves:new Set(),
   authMode: localStorage.getItem('postfax.known') ? 'login' : 'register', avatar:undefined, claimTried:false,
 };
@@ -31,8 +32,8 @@ const badge = ([cls, label]) => `<span class="badge ${cls}">${esc(label)}</span>
 
 // ---------- routing ----------
 const ALIASES = {'/printing-room':'/send', '/dispatch':'/sent', '/press':'/printer', '/claim':'/printer'};
-const route = (path = location.pathname) => path.startsWith('/admin') ? '/admin' : ALIASES[path] || path;
-const TITLES = {'/':'PostFax','/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax', '/handleiding':'Handleiding — PostFax'};
+const route = (path = location.pathname) => path.startsWith('/admin') ? '/admin' : path.startsWith('/groep/') ? '/groep' : ALIASES[path] || path;
+const TITLES = {'/':'PostFax','/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/groep':'Groep — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax', '/handleiding':'Handleiding — PostFax'};
 
 const firstName = u => String(u?.display_name || u?.username || '?').split(' ')[0];
 const buzz = pattern => { try { navigator.vibrate?.(pattern); } catch { /* not supported */ } };
@@ -44,7 +45,7 @@ function avatar(user, large = false) {
 
 function shell() {
   const user = state.session?.user, current = route();
-  const incoming = state.friends.filter(f => f.relationship === 'pending' && f.requester !== user?.id).length;
+  const incoming = state.friends.filter(f => f.relationship === 'pending' && f.requester !== user?.id).length + state.groups.filter(g => g.state === 'invited').length;
   const waiting = state.devices.reduce((n, d) => n + d.queue.length, 0);
   const waved = state.waves.some(w => w.direction === 'in' && !w.seen_at);
   const nav = user ? [['/send','Stuur','send'], ['/friends','Vrienden','friends', incoming, waved], ['/sent','Verzonden','sent'], ['/printer','Printer','printer', waiting || (state.devices.length ? 0 : '!')], ...(state.session.admin ? [['/admin','Beheer','admin']] : [])] : [];
@@ -94,8 +95,8 @@ function authPage() {
   const params = new URLSearchParams(location.search), invite = params.get('invite') || '';
   if (!state.authTouched && (invite || params.has('nieuw'))) state.authMode = 'register';
   if (!state.authTouched && params.has('inloggen')) state.authMode = 'login';
-  const register = state.authMode === 'register', claiming = location.pathname === '/claim';
-  return `<div class="page"><div class="auth-grid"><div class="auth-intro"><h1 class="inked">${claiming ? 'BIJNA<br>GEKOPPELD.' : register ? 'ACCOUNT<br>MAKEN.' : 'INLOGGEN.'}</h1>${claiming ? '<p>Log in of maak een account. Daarna is de printer van jou.</p>' : ''}</div>
+  const register = state.authMode === 'register', claiming = location.pathname === '/claim', joining = route() === '/groep';
+  return `<div class="page"><div class="auth-grid"><div class="auth-intro"><h1 class="inked">${claiming ? 'BIJNA<br>GEKOPPELD.' : joining ? 'BIJNA IN<br>DE GROEP.' : register ? 'ACCOUNT<br>MAKEN.' : 'INLOGGEN.'}</h1>${claiming ? '<p>Log in of maak een account. Daarna is de printer van jou.</p>' : joining ? '<p>Log in of maak een account. Daarna kun je meedoen.</p>' : ''}</div>
   <div class="panel"><div class="auth-tabs" role="tablist"><button data-action="auth-tab" data-mode="login" class="${!register ? 'active' : ''}">Inloggen</button><button data-action="auth-tab" data-mode="register" class="${register ? 'active' : ''}">Nieuw hier</button></div>
   <form data-form="auth">
     ${register ? '<label class="field"><span>Jouw naam</span><input name="display_name" required maxlength="48" autocomplete="name" placeholder="Hoe mogen vrienden je noemen?"></label>' : ''}
@@ -138,6 +139,7 @@ function searchResults() {
 }
 function friendsPage() {
   return `<div class="page">${pageTop('VRIENDEN.')}<div id="friends-content">${friendsContent()}</div>
+  <div id="groups-content">${groups.section(state)}</div>
   <h2 class="section-title">VRIEND ZOEKEN</h2><form data-form="search" class="friend-search"><label class="visually-hidden" for="user-search">Zoek</label><input id="user-search" class="search-input" value="${esc(state.search)}" type="search" maxlength="48" placeholder="Naam of @gebruikersnaam" autocapitalize="none"><button class="button" type="submit">Zoek</button></form><div id="search-results" class="friends-grid">${searchResults()}</div></div>`;
 }
 
@@ -148,31 +150,53 @@ function progress(m) {
   const step = (label, cls) => `<li class="${cls}"><span class="step-dot"></span><span>${label}</span></li>`;
   return `<ol class="track" aria-label="Voortgang">${step('Verstuurd', 'done')}${step(waiting ? 'Wacht op knop' : 'Bij printer', waiting ? 'now' : 'done')}${step(printing ? 'Printen…' : 'Geprint', printing ? 'now' : printed ? 'done' : '')}</ol>`;
 }
+const WITHDRAWABLE = ['pending','authorized','failed','uncertain'];
+// One press on "Stuur" can make several messages (one per printer): they show as one post.
+function sends() {
+  const map = new Map();
+  for (const m of state.dispatch) map.has(m.send_id) ? map.get(m.send_id).push(m) : map.set(m.send_id, [m]);
+  return [...map.values()];
+}
+const list = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} en ${names.at(-1)}`;
+function sentTo(ms) {
+  const groupNames = [...new Set(ms.map(m => m.group_name).filter(Boolean))], people = ms.filter(m => !m.group_name).map(firstName);
+  if (ms.length === 1 && !groupNames.length) return ms[0].display_name;
+  return list([...groupNames, ...(people.length > 3 ? [...people.slice(0, 2), `${people.length - 2} anderen`] : people)]);
+}
+function sentThumb(m, printed) {
+  const src = slipSrc(m), mark = printed ? '<span class="printed-stamp" aria-hidden="true">Geprint</span>' : '';
+  return src
+    ? `<button type="button" class="sent-thumb" data-action="view-slip" data-id="${m.id}" aria-label="Bekijk wat je stuurde"><img src="${esc(src)}" alt="" loading="lazy">${mark}</button>`
+    : `<div class="sent-thumb" title="Geen voorbeeld bewaard"><span class="sent-thumb-empty" aria-hidden="true">✉</span>${mark}</div>`;
+}
+const attemptNote = m => m.error && m.state !== 'printed' && m.state !== 'discarded' ? `<div class="small-copy warn-text">Vorige poging: ${esc(errorText(m.error))} Het staat weer klaar.</div>` : '';
+const withdrawLink = (m, label = 'Intrekken') => WITHDRAWABLE.includes(m.state) ? `<button class="link-button" data-action="withdraw" data-id="${m.id}">${label}</button>` : '';
+function sentItem(ms) {
+  const [m] = ms, party = ms.some(x => state.celebrate.has(x.id)), many = ms.length > 1;
+  const printed = ms.filter(x => sentStatus(x)[1] === 'Geprint').length, gone = ms.every(x => x.state === 'discarded');
+  const cls = gone ? 'discarded' : !many ? m.state : '', src = ms.find(slipSrc) || m;
+  const meta = `<div class="small-copy muted">${esc(stamp(m.created_at))} · ~${esc(cm(paperMm(m.height)))}${!many && m.printed_at && m.state === 'printed' ? ` · geprint ${esc(ago(m.printed_at))}` : ''}</div>`;
+  const status = many ? [printed === ms.length ? 'green' : '', `${printed} van ${ms.length} geprint`] : sentStatus(m);
+  const body = many
+    ? `<ul class="sent-people">${ms.map(x => `<li><span>${esc(x.display_name)}</span>${badge(sentStatus(x))}${withdrawLink(x)}${attemptNote(x)}</li>`).join('')}</ul>`
+    : `${progress(m)}${attemptNote(m)}${withdrawLink(m)}`;
+  return `<li class="sent-item ${esc(cls)} ${party ? 'just-printed' : ''}">${sentThumb(src, printed === ms.length)}
+    <div class="sent-body"><div class="sent-main"><strong>Aan ${esc(sentTo(ms))}</strong>${badge(status)}</div>${meta}${body}</div></li>`;
+}
 function sentList() {
   if (!state.dispatch.length) return '<div class="empty"><p>Je hebt nog niets verstuurd.</p><a class="button red" href="/send" data-route>Maak iets</a></div>';
-  return `<ul class="sent-list">${state.dispatch.map(m => {
-    const canWithdraw = ['pending','authorized','failed','uncertain'].includes(m.state);
-    const party = state.celebrate.has(m.id);
-    return `<li class="sent-item ${esc(m.state)} ${party ? 'just-printed' : ''}">
-      ${(() => { const src = slipSrc(m); return src
-        ? `<button type="button" class="sent-thumb" data-action="view-slip" data-id="${m.id}" aria-label="Bekijk wat je ${esc(firstName(m))} stuurde"><img src="${esc(src)}" alt="" loading="lazy">${m.state === 'printed' ? '<span class="printed-stamp" aria-hidden="true">Geprint</span>' : ''}</button>`
-        : `<div class="sent-thumb" title="Geen voorbeeld bewaard"><span class="sent-thumb-empty" aria-hidden="true">✉</span>${m.state === 'printed' ? '<span class="printed-stamp" aria-hidden="true">Geprint</span>' : ''}</div>`; })()}
-      <div class="sent-body"><div class="sent-main"><strong>Aan ${esc(m.display_name)}</strong>${badge(sentStatus(m))}</div>
-      <div class="small-copy muted">${esc(stamp(m.created_at))} · ~${esc(cm(paperMm(m.height)))}${m.printed_at && m.state === 'printed' ? ` · geprint ${esc(ago(m.printed_at))}` : ''}</div>
-      ${progress(m)}
-      ${m.error && m.state !== 'printed' && m.state !== 'discarded' ? `<div class="small-copy warn-text">Vorige poging: ${esc(errorText(m.error))} Het staat weer klaar.</div>` : ''}
-      ${canWithdraw ? `<button class="link-button" data-action="withdraw" data-id="${m.id}">Intrekken</button>` : ''}</div></li>`;
-  }).join('')}</ul>`;
+  return `<ul class="sent-list">${sends().map(sentItem).join('')}</ul>`;
 }
 // The server keeps a copy for the sender (since the end of 2026); older posts may only
 // have the thumbnail this browser kept when you sent them.
 const slipSrc = m => m.preview ? `/api/messages/${m.id}/preview.png` : state.thumbs.get(m.id) || null;
 function showSlip(m) {
-  const dialog = $('#slip-dialog'), src = slipSrc(m), [, status] = sentStatus(m);
+  const ms = state.dispatch.filter(x => x.send_id === m.send_id), to = ms.length > 1 || m.group_name ? sentTo(ms) : firstName(m);
+  const dialog = $('#slip-dialog'), src = slipSrc(m), status = ms.length > 1 ? `${ms.length} printers` : sentStatus(m)[1];
   const local = !m.preview;
   dialog.innerHTML = `<div class="slip-view">
-    <div class="slip-view-head"><div><h2 id="slip-title">AAN ${esc(firstName(m).toUpperCase())}.</h2><p class="small-copy">${esc(stamp(m.created_at))} · ~${esc(cm(paperMm(m.height)))} · ${esc(status)}</p></div><button class="slip-close" data-action="slip-close" aria-label="Sluiten">✕</button></div>
-    <div class="slip-scroll" tabindex="0"><div class="slip-paper"><img src="${esc(src)}" alt="Wat je ${esc(firstName(m))} stuurde"></div></div>
+    <div class="slip-view-head"><div><h2 id="slip-title">AAN ${esc(to.toUpperCase())}.</h2><p class="small-copy">${esc(stamp(m.created_at))} · ~${esc(cm(paperMm(m.height)))} · ${esc(status)}</p></div><button class="slip-close" data-action="slip-close" aria-label="Sluiten">✕</button></div>
+    <div class="slip-scroll" tabindex="0"><div class="slip-paper"><img src="${esc(src)}" alt="Wat je aan ${esc(to)} stuurde"></div></div>
     ${local ? '<p class="small-copy muted">Dit is het begin van je bericht, zoals deze browser het bewaarde.</p>' : ''}
   </div>`;
   dialog.showModal();
@@ -240,7 +264,7 @@ function troubleHtml(d) {
 
 function queueItem(m) {
   const active = ACTIVE.includes(m.state);
-  return `<li class="queue-item"><div><strong>Van ${esc(m.sender_name || m.sender || '?')}</strong><div class="small-copy muted">${esc(ago(m.created_at))} · ~${esc(cm(paperMm(m.height)))}</div>${m.error && !active ? `<div class="small-copy warn-text">${esc(errorText(m.error))}</div>` : ''}</div>
+  return `<li class="queue-item"><div><strong>Van ${esc(m.sender_name || m.sender || '?')}${m.group_name ? ` aan ${esc(m.group_name)}` : ''}</strong><div class="small-copy muted">${esc(ago(m.created_at))} · ~${esc(cm(paperMm(m.height)))}</div>${m.error && !active ? `<div class="small-copy warn-text">${esc(errorText(m.error))}</div>` : ''}</div>
     <div class="actions">${active ? badge(['blue','Wordt geprint']) : `<button class="button small" data-action="resolve" data-kind="print" data-id="${m.id}">Print nu</button><button class="link-button" data-action="resolve" data-kind="discard" data-id="${m.id}">Weggooien</button>`}</div></li>`;
 }
 function statusCard(d) {
@@ -460,7 +484,9 @@ async function celebrate(list) {
   // Never cover a text edit, a drawing or another dialog: a toast is enough then.
   const busy = () => document.body.classList.contains('composer-editing') || !!$('.composer.is-drawing') || $$('dialog').some(d => d.open);
   const quietly = () => { toast(`Geprint bij ${firstName(m)}.`, 'party'); buzz([40, 60, 40]); };
-  if (busy()) return quietly();
+  // The rest of a group follows quietly: one celebration per post is enough.
+  const again = state.dispatch.some(x => x.send_id === m.send_id && !list.includes(x) && x.state === 'printed');
+  if (busy() || again) return quietly();
   if (!state.thumbs.has(m.id)) { try { await loadThumbs(); } catch { /* no keepsake on this device */ } }
   if (busy()) return quietly();
   const self = m.recipient === state.session.user.username, thumb = state.thumbs.get(m.id);
@@ -524,6 +550,7 @@ async function loadData() {
   await loadSnapshot();
   if (r === '/friends') state.users = await api('/api/users?q=' + encodeURIComponent(state.search));
   if (r === '/sent') await loadThumbs();
+  if (r === '/groep') state.joining = await groups.loadJoin();
   if (r === '/simulator' && state.session.simulator) state.sims = await api('/api/dev/sim');
   if (r === '/admin' && state.session.admin) await loadAdmin();
 }
@@ -541,6 +568,7 @@ function paint({refresh = false} = {}) {
   else if (!user) html = location.pathname === '/' ? frontPage() : authPage();
   else if (r === '/send') html = sendPage();
   else if (r === '/friends') html = friendsPage();
+  else if (r === '/groep') html = groups.joinPage(state);
   else if (r === '/sent') html = sentPage();
   else if (r === '/printer') html = printerPage();
   else if (r === '/account') html = accountPage();
@@ -558,6 +586,11 @@ const composerContext = {
   state,
   recipients() {
     const list = state.friends.filter(f => f.relationship === 'accepted').map(f => ({id:f.id, name:f.display_name, username:f.username, avatar:f.avatar, ready:f.has_printer, online:f.printer_online}));
+    // A group is one recipient. It is ready once anyone else in it has a printer.
+    list.unshift(...state.groups.filter(g => g.state === 'member').map(g => {
+      const others = g.members.filter(m => m.state === 'member' && m.id !== state.session.user.id && m.has_printer);
+      return {id:g.id, group:true, name:g.name, members:others.map(m => m.id), ready:others.length > 0, online:others.some(m => m.printer_online)};
+    }));
     if (state.devices.length) list.push({id:state.session.user.id, name:'Mijzelf', username:state.session.user.username, avatar:state.session.user.avatar, ready:true, online:state.devices.some(d => d.online), self:true});
     return list;
   },
@@ -571,7 +604,7 @@ async function go(url, replace = false) {
   history[replace ? 'replaceState' : 'pushState']({}, '', target.pathname + target.search + target.hash);
   const token = ++go.token;
   // Logged in with data already loaded: show the page at once, fresh data follows.
-  const instant = !!(state.session?.user && state.loaded);
+  const instant = !!(state.session?.user && state.loaded) && route(target.pathname) !== '/groep';
   if (instant) { paint(); window.scrollTo({top:0}); }
   const done = loading();
   try { await loadData(); } finally { done(); }
@@ -627,6 +660,7 @@ async function tick() {
     patch('#printer-unclaimed', unclaimedHtml());
     patch('#sent-list', sentList());
     patch('#friends-content', friendsContent());
+    patch('#groups-content', groups.section(state));
     if (r === '/send') composer.refreshRecipients();
   } catch { /* transient; try again next tick */ }
 }
@@ -653,6 +687,7 @@ async function saveSetting(id, changes) {
 const actions = {
   ...adminActions,
   ...guideActions,
+  ...groups.actions({state, go, refresh: async () => { await loadSnapshot(); shell(); patch('#groups-content', groups.section(state)); }}),
   'auth-tab': async b => { state.authMode = b.dataset.mode; state.authTouched = true; paint(); },
   copy: async b => copyText(b.dataset.text),
   install: async () => { if (!deferredInstall) return; deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; paint(); },
@@ -660,12 +695,12 @@ const actions = {
     await api('/api/auth/logout', {});
     composer.clearDraft();
     state.session = await api('/api/session'); setCsrf(state.session.csrf);
-    Object.assign(state, {friends:[], devices:[], dispatch:[], unclaimed:[], users:[]});
+    Object.assign(state, {friends:[], devices:[], dispatch:[], unclaimed:[], users:[], groups:[], waves:[]});
     await go('/');
   },
   friend: async b => {
     const kind = b.dataset.kind;
-    if (['remove','block'].includes(kind) && !(await confirmAction(kind === 'block' ? 'Blokkeren?' : 'Vriend verwijderen?', kind === 'block' ? 'Jullie kunnen elkaar geen post meer sturen. Wachtende post van deze persoon wordt weggegooid.' : 'Jullie kunnen elkaar geen post meer sturen.'))) return;
+    if (['remove','block'].includes(kind) && !(await confirmAction(kind === 'block' ? 'Blokkeren?' : 'Vriend verwijderen?', kind === 'block' ? 'Jullie kunnen elkaar geen post meer sturen, ook niet via een groep. Wachtende post van deze persoon wordt weggegooid.' : 'Jullie kunnen elkaar niet meer rechtstreeks post sturen.'))) return;
     await api(`/api/friends/${b.dataset.id}/${kind}`, {});
     await loadData(); paint();
     toast({request:'Verzoek verstuurd.', accept:'Jullie zijn nu vrienden!', decline:'Afgewezen.', cancel:'Ingetrokken.', remove:'Verwijderd.', block:'Geblokkeerd.', unblock:'Blokkade opgeheven.'}[kind]);
@@ -753,7 +788,7 @@ const forms = {
     state.session = await api('/api/session'); setCsrf(state.session.csrf);
     localStorage.setItem('postfax.known', '1');
     await loadSnapshot();
-    if (location.pathname === '/claim') await go(location.pathname + location.search, true);
+    if (location.pathname === '/claim' || route() === '/groep') await go(location.pathname + location.search, true);
     else await go(state.devices.length ? '/send' : '/printer', true);
     toast(`Welkom, ${state.session.user.display_name}.`);
   },
@@ -877,6 +912,7 @@ $('#wave-dialog').addEventListener('close', async () => {
 });
 $('#wave-dialog').addEventListener('click', event => { if (event.target.id === 'wave-dialog') event.target.close(); });
 $('#slip-dialog').addEventListener('click', event => { if (event.target.id === 'slip-dialog') event.target.close(); });
+$('#group-dialog').addEventListener('click', event => { if (event.target.id === 'group-dialog') event.target.close(); });
 $('#printed-dialog').addEventListener('click', event => { if (event.target.id === 'printed-dialog') event.target.close(); });
 window.addEventListener('popstate', async () => { try { await go(location.href, true); } catch (e) { toast(e.message, 'error'); } });
 window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); deferredInstall = event; });

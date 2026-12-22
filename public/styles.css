@@ -675,3 +675,28 @@ button.sent-thumb:hover{transform:rotate(0) scale(1.04)}
 
 /* While a slip is being sent the paper and its tools stand still. */
 .is-sending .cmp-top,.is-sending .cmp-stage,.is-sending .cmp-context,.is-sending .recipients{pointer-events:none}
+
+/* ---------- groups ---------- */
+#groups-content{margin-top:34px}
+.group-new{margin:22px 0 0}
+.group-people{list-style:none;margin:0 0 16px;padding:0;display:grid;gap:8px}
+.group-people li{display:flex;align-items:center;gap:10px}
+.group-people li>.avatar{flex-shrink:0}
+.group-people .link-button{margin-left:auto}
+.group-person{display:grid;min-width:0;line-height:1.25;overflow-wrap:anywhere}
+.avatar.tiny.is-group{border-radius:5px;background:var(--blue);color:#fff}
+.group-dialog{width:min(460px,calc(100vw - 24px));padding:0;background:var(--grain) var(--cream);max-height:calc(100dvh - 30px);overflow:auto}
+.group-dialog .slip-view{max-height:none}
+.group-dialog::backdrop{background:#202020a0}
+.group-pick{border:0;margin:0 0 18px;padding:0}
+.group-pick legend{font-weight:700;margin-bottom:10px;padding:0}
+.group-pick .check{margin:0;padding:7px 0;cursor:pointer}
+.group-link{display:flex;gap:8px;align-items:stretch}
+.group-link input{flex:1;min-width:0;font:.8rem var(--mono)}
+.sent-people{list-style:none;margin:10px 0 0;padding:0}
+.sent-people li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:6px 0;border-top:1px dashed #20202055}
+.sent-people li>span:first-child{flex:1;min-width:110px;font-weight:700}
+.sent-people .link-button{padding:0}
+.sent-people .warn-text{flex-basis:100%}
+.contact.group h3{margin-bottom:14px}
+.sent-main{flex-wrap:wrap}

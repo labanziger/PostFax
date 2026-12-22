@@ -28,6 +28,19 @@ Publiek profiel: `{id,username,display_name,bio,avatar,discoverable}`. Password-
 
 Alleen de ontvanger accepteert/declinet een pending verzoek. Alleen de requester trekt het in. Alleen de blokkerende partij heft een blokkade op. Accepted geldt bidirectioneel. Concurrente wijzigingen en duplicaten worden transactioneel afgehandeld.
 
+## Groepen
+
+| Methode / pad | Werking |
+|---|---|
+| GET `/api/groups` | eigen groepen en uitnodigingen, met leden; `code` (de groepslink) alleen voor leden |
+| POST `/api/groups` | `{name,user_ids?}` → `{id}`; alleen vrienden kun je direct uitnodigen |
+| GET / POST `/api/groups/join/{code}` | groep bekijken / meedoen via de link `/groep/{code}` |
+| POST `/api/groups/{UUID}/invite` | `{user_ids}`; ieder lid |
+| POST `/api/groups/{UUID}/accept`, `/leave` | uitnodiging accepteren; verlaten of afwijzen |
+| POST `/api/groups/{UUID}/rename`, `/link`, `/remove`, `/delete` | alleen de beheerder van de groep; `remove` vernieuwt ook de link |
+
+Groepsleden kunnen elkaar via de groep post sturen zonder vrienden te zijn. Een blokkade gaat altijd voor.
+
 ## Apparaten en post
 
 | Methode / pad | Body / werking |
@@ -37,8 +50,8 @@ Alleen de ontvanger accepteert/declinet een pending verzoek. Alleen de requester
 | POST `/api/devices/{deviceID}/action` | `{action,confirm?}`; identify, ping, get_state, open_portal, reboot, reset_credentials, remove |
 | POST `/api/renders` | `{blocks:[...]}` → 201 `{id,height,digest,estimated_mm,preview_url}` |
 | GET `/api/renders/{UUID}/preview` | alleen eigen nog niet verzonden actieve render, exacte PNG uit packed raster |
-| POST `/api/messages` | `{recipient_id:userUUID,render_id:UUID}` → 201 `{id,state:"pending"}`; geen printcommando |
-| GET `/api/dispatch` | maximaal 100 eigen verzendbevestigingen, geen inhoud/preview |
+| POST `/api/messages` | `{recipient_ids:[userUUID],group_ids:[UUID],bitmap,height,only?}` → 201 `{results:[{recipient_id,name,id,state}]}`; per ontvanger `error` of `no_printer` als het daar niet lukte. `only` herhaalt voor een deel van de ontvangers. Oudere vorm: `{recipient_id,render_id}` → `{id,state:"pending"}`. Geen maximum aan ontvangers, berichten of papier |
+| GET `/api/dispatch` | laatste 300 eigen verzendbevestigingen; berichten van één keer versturen delen `send_id` |
 | POST `/api/messages/{UUID}/resolve` | `{action,accept_risk?}`; discard, retry, printed; alleen ontvanger |
 
 `open_portal`, `reboot`, `reset_credentials`, `remove` vereisen `confirm:true`. Reset behoudt eigendom en opent 10 minuten credential-herregistratie. Remove weigert bij onopgeloste post; normale gebruikers kunnen nooit een onbekend MAC-ID op zichzelf registreren. Discard weigert bij reeds verstuurde/onzekere prints. Retry bij onzeker vereist `accept_risk:true`, houdt het bericht pending en vereist een nieuwe fysieke druk. Printed is een handmatige fysieke controle en wordt **geen** device-reported bevestiging.

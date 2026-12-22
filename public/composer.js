@@ -112,9 +112,27 @@ const isEmpty = () => doc.layers.every(l => l.header || blank(l));
 // ---------- document & history ----------
 function headerLayer() {
   const u = ctx.state.session.user;
-  return {id:uid(), type:'text', header:true, x:16, y:14, w:352, rot:0, text:headerText(u), size:16, font:'mono', align:'left', bold:true, invert:false};
+  return {id:uid(), type:'text', header:true, x:16, y:14, w:352, rot:0, text:headerText(u, toGroups()), size:16, font:'mono', align:'left', bold:true, invert:false};
 }
-const headerText = u => `POSTFAX VAN @${u.username} · ${today({day:'numeric', month:'short', year:'numeric'}).toUpperCase()}`;
+const headerText = (u, groups) => `POSTFAX VAN @${u.username} · ${today({day:'numeric', month:'short', year:'numeric'}).toUpperCase()}${groups.length ? `\nAAN ${groups.map(g => g.name.toUpperCase()).join(' + ')}` : ''}`;
+const OWN_HEADER = /^POSTFAX VAN @\S+ · \d{1,2} \S+ \d{4}(\nAAN [^\n]*)?$/;
+// Post that only goes to groups says so on the slip. Next to loose friends it would be
+// wrong for them, because everyone gets the same slip.
+const toGroups = () => { const to = doc ? chosen() : []; return to.every(r => r.group) ? to : []; };
+// Keep the header right for today and for whoever is chosen, unless the user rewrote it.
+// When it gains or loses a line, everything below it moves along.
+function syncHeader() {
+  if (!doc || sending || gesture || drawMode) return;
+  const h = doc.layers.find(l => l.header && OWN_HEADER.test(l.text));
+  if (!h || editing) return;
+  const text = headerText(ctx.state.session.user, toGroups());
+  if (text === h.text) return;
+  const before = extent(h).bottom;
+  h.text = text;
+  const shift = extent(h).bottom - before;
+  if (shift) for (const l of doc.layers) if (l !== h && extent(l).top >= before - 2) l.y += shift;
+  requestRender(); saveDraft();
+}
 const freshDoc = () => ({layers:[headerLayer()], length:0, recipients:[]});
 const snapLayer = l => ({...l, paths:l.paths?.map(p => ({...p, pts:p.pts.slice()}))});
 const snap = () => ({layers:doc.layers.filter(l => !l.live).map(snapLayer), length:doc.length});
@@ -129,6 +147,7 @@ function pushHistory(before) {
 function checkpoint() { history.push(snap()); if (history.length > 80) history.shift(); future = []; updateUndo(); }
 function restore(s) {
   doc.layers = s.layers; doc.length = s.length;
+  syncHeader();
   if (!byId(sel)) sel = null;
   changed(); renderContext();
 }
@@ -139,7 +158,7 @@ function saveDraft(now = false) {
   clearTimeout(saveTimer);
   const write = () => {
     if (!doc) return;
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({layers:doc.layers.filter(l => !l.live), length:doc.length, recipients:doc.recipients})); }
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({layers:doc.layers.filter(l => !l.live), length:doc.length, recipients:doc.recipients, only:doc.only})); }
     catch { /* storage full (big photos): the draft stays in memory for this visit */ }
   };
   now ? write() : saveTimer = setTimeout(write, 500);
@@ -423,22 +442,29 @@ function chosen() {
   const friends = list.filter(r => !r.self);
   return friends.length === 1 ? friends : list.length === 1 ? list : [];
 }
-const firstOf = r => r.self ? 'jezelf' : r.name.split(' ')[0];
-const names = list => list.length < 2 ? list.map(firstOf).join('') : `${list.slice(0, -1).map(firstOf).join(', ')} en ${firstOf(list.at(-1))}`;
+const firstOf = r => r.self ? 'jezelf' : r.group ? r.name : r.name.split(' ')[0];
+const names = list => list.length < 2 ? list.map(firstOf).join('') : list.length > 4 ? `${list.length} mensen` : `${list.slice(0, -1).map(firstOf).join(', ')} en ${firstOf(list.at(-1))}`;
+// How many printers this slip goes to. Someone who is chosen twice gets it once, and after
+// a send that partly failed (doc.only) just the rest.
+function reach(to) {
+  const ids = new Set(to.flatMap(r => r.group ? r.members : [r.id]));
+  return doc.only ? doc.only.filter(id => ids.has(id)).length : ids.size;
+}
 function renderSend() {
   if (!ui.send) return;
-  const list = ctx.recipients(), to = chosen(), only = to.length === 1 && !to[0].self ? to[0] : null;
+  syncHeader();
+  const list = ctx.recipients(), to = chosen(), count = reach(to), only = to.length === 1 && !to[0].self && !to[0].group ? to[0] : null;
   if (!list.length) {
     ui.send.innerHTML = '<p class="small-copy send-empty">Nog niemand om naar te sturen. <a href="/friends" data-route>Voeg een vriend toe</a> of <a href="/printer" data-route>koppel je printer</a>.</p>';
     return;
   }
   const chip = f => {
     const on = to.some(r => r.id === f.id), name = f.self ? 'Mezelf' : f.name;
-    return `<button role="checkbox" aria-checked="${on}" aria-label="${esc(name)}" class="recipient ${on ? 'on' : ''}" data-cmp="to" data-id="${esc(f.id)}" ${f.ready ? '' : 'disabled title="Heeft nog geen printer"'}><span class="avatar tiny">${f.avatar ? `<img src="${esc(f.avatar)}" alt="">` : esc((f.self ? '♥' : f.name[0] || '?').toUpperCase())}</span><span>${esc(name.split(' ')[0])}</span>${f.online ? '<span class="online-dot" title="Printer online"></span>' : ''}</button>`;
+    return `<button role="checkbox" aria-checked="${on}" aria-label="${esc(f.group ? `Groep ${name}` : name)}" class="recipient ${on ? 'on' : ''}" data-cmp="to" data-id="${esc(f.id)}" ${f.ready ? '' : `disabled title="${f.group ? 'Nog niemand anders met een printer' : 'Heeft nog geen printer'}"`}><span class="avatar tiny ${f.group ? 'is-group' : ''}">${f.avatar ? `<img src="${esc(f.avatar)}" alt="">` : esc((f.self ? '♥' : f.name[0] || '?').toUpperCase())}</span><span>${esc(f.group ? name : name.split(' ')[0])}</span>${f.online ? '<span class="online-dot" title="Printer online"></span>' : ''}</button>`;
   };
   const wave = only ? `<button class="wave-button" data-action="wave" data-id="${esc(only.id)}" data-name="${esc(firstOf(only))}" aria-label="Zwaai naar ${esc(firstOf(only))}" title="Zwaai: de printer van ${esc(firstOf(only))} gloeit roze"><span aria-hidden="true">👋</span></button>` : '';
   const scroll = ui.send.querySelector('.recipients')?.scrollLeft || 0;
-  ui.send.innerHTML = `<div class="recipients ${list.length > 1 ? 'many' : ''}" role="group" aria-label="Aan wie? Je kunt meer mensen kiezen."><span class="to-label">Aan</span>${list.map(chip).join('')}</div>${wave}<button class="send-button" data-cmp="send" aria-label="Stuur${to.length ? ` naar ${esc(names(to))}` : ''}" ${canSend() ? '' : 'disabled'}>${icons.send}<span>Stuur${to.length > 1 ? ` ×${to.length}` : ''}</span></button>`;
+  ui.send.innerHTML = `<div class="recipients ${list.length > 1 ? 'many' : ''}" role="group" aria-label="Aan wie? Je kunt meer mensen kiezen."><span class="to-label">Aan</span>${list.map(chip).join('')}</div>${wave}<button class="send-button" data-cmp="send" aria-label="Stuur${to.length ? ` naar ${esc(names(to))}` : ''}" ${canSend() ? '' : 'disabled'}>${icons.send}<span>Stuur${count > 1 ? ` ×${count}` : ''}</span></button>`;
   ui.send.querySelector('.recipients').scrollLeft = scroll;
 }
 export function refreshRecipients() { if (ui.root?.isConnected) { renderSend(); updateMeta(); } }
@@ -782,23 +808,24 @@ async function sendNow() {
   const bytes = pack(out.mono, WIDTH, out.height), thumb = thumbnail(canvas);
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  const {results} = await api('/api/messages', {recipient_ids:to.map(r => r.id), bitmap:btoa(binary), height:out.height});
-  const sent = [], failed = [];
-  for (const r of to) {
-    const result = results.find(x => x.recipient_id === r.id);
-    if (result?.id) { sent.push({...r, result}); keep(result.id, thumb); }
-    else failed.push({...r, error:result?.error || 'Versturen mislukte.'});
-  }
+  const body = {recipient_ids:to.filter(r => !r.group).map(r => r.id), group_ids:to.filter(r => r.group).map(r => r.id), bitmap:btoa(binary), height:out.height};
+  const {results} = await api('/api/messages', doc.only ? {...body, only:doc.only} : body);
+  const people = results.map(r => ({...r, self:r.recipient_id === ctx.state.session.user.id}));
+  const sent = people.filter(r => r.id), failed = people.filter(r => r.error);
+  for (const r of sent) keep(r.id, thumb);
   localStorage.setItem('postfax.lastRecipient', to.map(r => r.id).join(','));
   if (failed.length) {
     // Keep the paper, aimed at whoever did not get it, so "Stuur" only repeats those.
-    doc.recipients = failed.map(r => r.id);
+    const missed = failed.map(r => r.recipient_id);
+    doc.only = missed;
+    doc.recipients = to.filter(r => r.group ? r.members.some(id => missed.includes(id)) : missed.includes(r.id)).map(r => r.id);
     saveDraft(true);
     ctx.sent?.();
     throw new Error(`Verstuurd naar ${names(sent)}. Niet gelukt voor ${names(failed)}: ${failed[0].error}`);
   }
   if (ui.root) await sendOff().catch(() => {});
-  doc = {...freshDoc(), recipients:to.map(r => r.id)};
+  doc.recipients = to.map(r => r.id);
+  doc = {...freshDoc(), recipients:doc.recipients};
   history = []; future = []; sel = null;
   saveDraft(true);
   ctx.sent?.();
@@ -807,7 +834,7 @@ async function sendNow() {
   ui.root.classList.remove('sending-off');
   ui.sheet.querySelector('.send-postmark')?.remove();
   renderTop(); renderContext(); requestRender();
-  showSent(sent);
+  showSent(to, people);
 }
 // A postmark lands on the sheet, then it feeds away in jerks, like paper leaving a thermal printer.
 async function sendOff() {
@@ -828,13 +855,14 @@ async function sendOff() {
   ui.sheet.classList.add('feed');
   await wait(720);
 }
-function showSent(sent) {
-  const now = sent.filter(r => r.result.state === 'authorized'), later = sent.filter(r => r.result.state !== 'authorized');
-  const [r] = sent, only = sent.length === 1;
-  const copy = only && r.self
+function showSent(to, people) {
+  const sent = people.filter(r => r.id), now = sent.filter(r => r.state === 'authorized'), later = sent.filter(r => r.state !== 'authorized');
+  const without = people.filter(r => r.no_printer), only = sent.length === 1 ? sent[0] : null, groups = to.filter(r => r.group);
+  const how = only?.self
     ? (now.length ? 'Het komt nu uit je printer.' : 'Druk op de knop van je printer.')
-    : only ? (now.length ? `Het komt nu uit de printer van ${esc(r.name)}.` : `Zodra ${esc(r.name)} op de knop drukt, komt het eruit.`)
-    : [now.length && `Het komt nu uit de printer van ${esc(names(now))}.`, later.length && `Bij ${esc(names(later))} komt het eruit na een druk op de knop.`].filter(Boolean).join(' ');
+    : only ? (now.length ? `Het komt nu uit de printer van ${only.name}.` : `Zodra ${only.name} op de knop drukt, komt het eruit.`)
+    : [now.length && `Het komt nu uit de printer van ${names(now)}.`, later.length && `Bij ${names(later)} komt het eruit na een druk op de knop.`].filter(Boolean).join(' ');
+  const copy = esc([groups.length && `Naar ${groups.map(g => g.name).join(' en ')}.`, how, without.length && `${names(without)} ${without.length > 1 ? 'hebben' : 'heeft'} nog geen printer.`].filter(Boolean).join(' '));
   ui.done.innerHTML = `<div class="sent-card"><h2>VERSTUURD.</h2><p>${copy}</p><div class="actions"><button class="button red" data-cmp="sent-close">Nog iets maken</button><a href="/sent" data-route class="button secondary">Verzonden</a></div></div>`;
   ui.done.hidden = false;
 }
@@ -854,7 +882,8 @@ const CMD = {
     if (!(await confirmAction('Nieuw vel?', 'Alles op dit papier wordt gewist. Met Ongedaan maken haal je het terug.', 'Wissen'))) return;
     checkpoint();
     doc.layers = [headerLayer()]; doc.length = 0; sel = null;
-    changed(); renderContext();
+    delete doc.only;
+    changed(); renderContext(); renderSend();
   },
   emoji: b => { ui.stickers.close(); addEmoji(b.dataset.char); },
   stamp: b => { ui.stickers.close(); addStamp(Number(b.dataset.i)); },
@@ -883,6 +912,7 @@ const CMD = {
   to: b => {
     const id = b.dataset.id, now = chosen().map(r => r.id);
     doc.recipients = now.includes(id) ? now.filter(x => x !== id) : [...now, id];
+    delete doc.only;
     saveDraft(); renderSend(); updateMeta();
     ui.send.querySelector(`[data-id="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
   },
@@ -927,9 +957,8 @@ export function mount(root, context) {
   for (const [key, id] of Object.entries({root:'.composer', top:'#cmp-top', sheet:'#cmp-sheet', print:'#cmp-print', canvas:'#cmp-canvas', hits:'#cmp-hits', guides:'#cmp-guides', sel:'#cmp-sel', text:'#cmp-text', hint:'#cmp-hint', length:'#cmp-length', bottom:'#cmp-bottom', context:'#cmp-context', send:'#cmp-send', done:'#cmp-done', file:'#cmp-file', stickers:'#cmp-stickers'})) ui[key] = root.querySelector(id);
   if (!doc) doc = loadDraft() || freshDoc();
   const user = ctx.state.session.user;
-  for (const l of doc.layers) if (l.header && /^POSTFAX VAN @/.test(l.text)) l.text = headerText(user);
   const to = new URLSearchParams(location.search).get('to');
-  if (to) doc.recipients = [to];
+  if (to) { doc.recipients = [to]; delete doc.only; }
   else if (!doc.recipients.length) doc.recipients = (localStorage.getItem('postfax.lastRecipient') || '').split(',').filter(Boolean);
   sel = null; editing = null; drawMode = false; gesture = null; pointers.clear();
 
