@@ -306,8 +306,10 @@ export function createApp(service,config,simulators=new Map()) {
   app.post('/api/messages',auth,requestLimiter(30),asyncRoute(async(req,res)=>{
     const data=z.union([
       z.object({recipient_id:uuid,bitmap:z.string().min(8).max(260000),height:z.number().int()}),
+      z.object({recipient_ids:z.array(uuid).min(1).max(10,'Kies maximaal 10 ontvangers.'),bitmap:z.string().min(8).max(260000),height:z.number().int()}),
       z.object({recipient_id:uuid,render_id:uuid}),
     ]).parse(req.body);
+    if(data.recipient_ids){res.status(201).json(await service.sendBitmapToMany(req.user,[...new Set(data.recipient_ids)],data.bitmap,data.height));return;}
     res.status(201).json(data.bitmap?await service.sendBitmap(req.user,data.recipient_id,data.bitmap,data.height):await service.send(req.user.id,data.recipient_id,data.render_id));
   }));
   const dispatchOf=userId=>db.rows("SELECT m.id,m.state,m.created_at,m.printed_at,m.height,m.error,m.attempts,u.username AS recipient,u.display_name,EXISTS(SELECT 1 FROM message_previews p WHERE p.message_id=m.id) AS preview FROM messages m JOIN users u ON u.id=m.recipient_id WHERE m.sender_id=$1 AND m.kind='personal' ORDER BY m.position DESC LIMIT 100",[userId]);

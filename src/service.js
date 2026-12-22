@@ -1,5 +1,5 @@
 import { randomUUID, randomInt } from 'node:crypto';
-import { hash, signature, requireThat } from './security.js';
+import { hash, signature, requireThat, AppError } from './security.js';
 import { printerProfile as p, estimatedLength, validateBitmap } from './profile.js';
 import sharp from 'sharp';
 import { renderComposition, renderClaim, previewFromRaw } from './raster.js';
@@ -132,6 +132,22 @@ export class PostFaxService {
       await this.storage.delete(item.id).catch(()=>{});
       throw error;
     }
+  }
+  // One slip for several people: everyone gets a message (and print file) of their own, so
+  // printing or withdrawing one never touches another. One by one, because a serverless
+  // instance has a single database connection. One refusal does not stop the rest.
+  async sendBitmapToMany(user,recipientIds,base64,height) {
+    const results=[];let first=null;
+    for(const id of recipientIds){
+      try{results.push({recipient_id:id,...await this.sendBitmap(user,id,base64,height)});}
+      catch(error){
+        first??=error;
+        if(!(error instanceof AppError))console.error('Versturen mislukt:',error.code||error.name);
+        results.push({recipient_id:id,error:error instanceof AppError?error.message:'Versturen mislukte. Probeer het opnieuw.'});
+      }
+    }
+    if(results.every(r=>r.error))throw first;
+    return {results};
   }
   async send(userId,recipientId,renderId,verified=false,raw=null) {
     const result=await this.db.tx(async tx=>{

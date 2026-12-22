@@ -177,6 +177,23 @@ test('Werkelijke HTTP → PostgreSQL → HTTPS-polling → bitmapdownload → Sl
     assert.ok((await alice.request('/api/dispatch')).some(m=>m.id===sent.id&&m.preview));
     await bob.request(url,{mail_color:'#00CC66',mail_effect:'solid'});
   });
+  await t.test('Eén bon naar meerdere mensen: ieder een eigen bericht, en precies de verstuurde pixels',async()=>{
+    const height=64,bytes=Buffer.alloc(height*48);for(let i=0;i<bytes.length;i++)bytes[i]=(i*37)&255;
+    const bitmap=bytes.toString('base64');
+    const {results}=await alice.request('/api/messages',{recipient_ids:[a.id,b.id,e.id,b.id],bitmap,height},'POST',201);
+    assert.deepEqual(results.map(r=>r.recipient_id),[a.id,b.id,e.id]);
+    assert.ok(results[0].id&&results[1].id&&results[0].id!==results[1].id);
+    assert.match(results[2].error,/vrienden/);assert.equal(results[2].id,undefined);
+    const rows=await Promise.all(results.slice(0,2).map(r=>row(r.id)));
+    assert.notEqual(rows[0].render_id,rows[1].render_id);
+    for(const r of rows)assert.deepEqual(await runtime.storage.get(r.render_id),bytes);
+    // Withdrawing or printing one leaves the other alone.
+    await alice.request('/api/messages/'+results[0].id+'/resolve',{action:'discard'});
+    assert.equal((await row(results[1].id)).state,'pending');
+    const last=simB.printed[0]?.job_id;await simB.control('short');await waitPrinted(results[1].id);assert.notEqual(simB.printed[0].job_id,last);assert.equal(simB.printed[0].height,height);
+    await alice.request('/api/messages',{recipient_ids:[e.id],bitmap,height},'POST',403);
+    await alice.request('/api/messages',{recipient_ids:[],bitmap,height},'POST',400);
+  });
   await t.test('Herstart bewaart accounts en pending post; reconnect geeft geen printautorisatie',async()=>{
     const pending=await message('Ook een serverherstart kan deze post niet weggooien.');
     await runtime.close();runtime=await startPostFax(config);

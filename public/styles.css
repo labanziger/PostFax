@@ -672,3 +672,6 @@ button.sent-thumb:hover{transform:rotate(0) scale(1.04)}
 .range::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:var(--yellow,#ffd23f);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink)}
 .range:focus-visible{outline:2px solid var(--blue);outline-offset:4px}
 .range:disabled{opacity:.45;cursor:not-allowed}
+
+/* While a slip is being sent the paper and its tools stand still. */
+.is-sending .cmp-top,.is-sending .cmp-stage,.is-sending .cmp-context,.is-sending .recipients{pointer-events:none}
