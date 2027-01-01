@@ -239,3 +239,24 @@ test('Channels: only makers see and use the Redactie; anyone can subscribe',asyn
   runtime.config.everyoneAdmin=false;runtime.config.adminUsernames=['anna'];await db.query('UPDATE users SET channel_maker=FALSE');
   assert.equal((await anna.request('/api/snapshot')).maker,true);await bram.request(`/api/admin/users/${bram.id}/maker`,{enabled:true},403);
 });
+
+test('Admins are switched on by an admin; the first choice closes Beheer for everybody else',async t=>{
+  const {db,base,people}=await plain(t,['anna','bram','cato']),{anna,bram,cato}=people;
+  const sees=async who=>{const s=await who.request('/api/session'),snap=await who.request('/api/snapshot');assert.equal(s.admin,snap.admin);return s.admin;};
+  const set=(who,whom,enabled,status=200)=>who.request(`/api/admin/users/${whom.id}/admin`,{enabled},status);
+  // Nobody chosen yet: everyone gets in. Anna picks Bram, and stays in herself.
+  assert.equal(await sees(cato),true);await set(anna,bram,true);
+  assert.deepEqual([await sees(anna),await sees(bram),await sees(cato)],[true,true,false]);
+  assert.deepEqual([(await bram.request('/api/snapshot')).maker,(await cato.request('/api/snapshot')).maker],[true,false]);
+  for(const url of ['/api/admin','/api/admin/channels','/api/admin/tokens'])await cato.request(url,undefined,403);
+  await set(cato,cato,true,403);await cato.request(`/api/admin/users/${cato.id}/maker`,{enabled:true},403);await cato.request('/api/admin/invites',{},403);
+  // Not yourself, so one always stays. A command line key goes with its admin and cannot appoint anyone.
+  await set(anna,anna,false,400);
+  const {token}=await bram.request('/api/admin/tokens',{label:'cli'},201),cli=(url,body)=>fetch(base+url,{method:body?'POST':'GET',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:body&&JSON.stringify(body)}).then(r=>r.status);
+  assert.equal(await cli('/api/admin'),200);assert.equal(await cli(`/api/admin/users/${cato.id}/admin`,{enabled:true}),403);
+  await set(anna,bram,false);assert.equal(await sees(bram),false);assert.equal(await cli('/api/admin'),403);
+  await set(anna,cato,true);assert.equal(await sees(cato),true);
+  // Two admins who switch each other off at the same moment: one of them stays.
+  const both=await Promise.allSettled([set(anna,cato,false),set(cato,anna,false)]);
+  assert.equal(both.filter(r=>r.status==='fulfilled').length,1);assert.equal((await db.one('SELECT count(*)::int AS n FROM users WHERE is_admin')).n,1);
+});

@@ -31,6 +31,7 @@ const deviceIdSchema=z.string().regex(/^slip-[a-f0-9]{12}$/);
 const loopback=req=>['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'');
 const asyncRoute=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const limiter=(max,windowMs=60000)=>rateLimit({windowMs,limit:max,standardHeaders:'draft-8',legacyHeaders:false,message:{error:'Even rustig aan. Probeer het zo opnieuw.'}});
+const anyAdmin='EXISTS(SELECT 1 FROM users a WHERE a.is_admin) AS any_admin';
 const BOARDS={5:'lolin_c3_mini',9:'lolin_s3_mini'};
 const INVITE_ALPHABET='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const clockText=minutes=>`${String(Math.floor(minutes/60)).padStart(2,'0')}:${String(minutes%60).padStart(2,'0')}`;
@@ -60,15 +61,16 @@ export function createApp(service,config,simulators=new Map()) {
     try {const u=await db.one('SELECT * FROM users WHERE username=$1',[String(name).trim().toLowerCase()]);const valid=await passwordMatches(password,u?.password_hash);done(null,valid?u:false);}
     catch(e){done(e);}
   }));
+  const loadUser=id=>db.one(`SELECT u.*,${anyAdmin} FROM users u WHERE u.id=$1`,[id]);
   passport.serializeUser((user,done)=>done(null,user.id));
-  passport.deserializeUser((id,done)=>db.one('SELECT * FROM users WHERE id=$1',[id]).then(user=>done(null,user||false),done));
+  passport.deserializeUser((id,done)=>loadUser(id).then(user=>done(null,user||false),done));
   // Command-line access (scripts/pfx.js): a key made in Beheer, sent as a Bearer token.
   // It only opens /api/admin and acts as the admin who made it. No cookie, so no CSRF.
   app.use(asyncRoute(async(req,res,next)=>{
     const match=/^Bearer (pfx_[A-Za-z0-9_-]{20,100})$/.exec(req.get('authorization')||'');
     if(!match)return next();
     requireThat(/^\/api\/admin(\/|$)/.test(req.path),403,'Een sleutel werkt alleen voor /api/admin.');
-    const row=await db.one('SELECT t.id AS token_id,t.last_used_at,u.* FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1',[hash(match[1])]);
+    const row=await db.one('SELECT t.id AS token_id,t.last_used_at,u.*,'+anyAdmin+' FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1',[hash(match[1])]);
     requireThat(row,401,'Sleutel onbekend of ingetrokken.');
     const {token_id,last_used_at,...user}=row;
     requireThat(isAdmin(user),403,'Alleen voor beheerders.');
@@ -88,7 +90,10 @@ export function createApp(service,config,simulators=new Map()) {
   });
   // Every response that may have produced device log lines writes them before finishing.
   app.use((req,res,next)=>{const json=res.json.bind(res);res.json=body=>{if(!service.logBuffer?.length)return json(body);service.flushLogs().finally(()=>json(body));return res;};next();});
-  const isAdmin=user=>!!user && (config.everyoneAdmin || config.adminUsernames.includes(user.username));
+  // Switched on in Beheer, or named in ADMIN_USERNAMES. Only while nobody is an admin yet can
+  // every account open Beheer, unless ADMIN_MODE=restricted. Needs a user from loadUser.
+  const openToAll=user=>config.everyoneAdmin && user.any_admin===false;
+  const isAdmin=user=>!!user && (!!user.is_admin || config.adminUsernames.includes(user.username) || openToAll(user));
   const auth=(req,res,next)=>req.user?next():next(new AppError(401,'Log eerst in.'));
   const admin=(req,res,next)=>isAdmin(req.user)?next():next(new AppError(403,'Alleen voor beheerders.'));
   const dev=(req,res,next)=>{
@@ -127,6 +132,7 @@ export function createApp(service,config,simulators=new Map()) {
     requireThat(sim && (!sim.createdBy || sim.createdBy===req.user.id || (await db.one('SELECT id FROM devices WHERE id=$1 AND owner_id=$2',[sim.id,req.user.id]))),404,'Simulator niet gevonden.');return sim;
   };
   async function login(req,user){
+    user=await loadUser(user.id);
     await new Promise((resolve,reject)=>req.session.regenerate(e=>e?reject(e):resolve()));
     await new Promise((resolve,reject)=>req.login(user,e=>e?reject(e):resolve()));
     req.session.csrf=secret(24);
@@ -161,7 +167,7 @@ export function createApp(service,config,simulators=new Map()) {
       let invite;
       if(config.inviteRequired){
         const code=typeof req.body.invite_code==='string'?req.body.invite_code.trim():'';
-        requireThat(code,403,'Vul je uitnodigingscode in. Een vriend kan er een maken onder Beheer.');
+        requireThat(code,403,'Vul je uitnodigingscode in. Vraag er een aan een beheerder van PostFax.');
         invite=await tx.one('SELECT token_hash FROM pilot_invites WHERE token_hash IN ($1,$2) AND used_by IS NULL AND expires>$3',[hash(code),hash(code.toUpperCase().replace(/[^A-Z0-9]/g,'')),Date.now()]);
         requireThat(invite,403,'Uitnodiging ongeldig of al gebruikt.');
       }
@@ -349,7 +355,7 @@ export function createApp(service,config,simulators=new Map()) {
   app.get('/api/snapshot',auth,asyncRoute(async(req,res)=>{
     await upkeep(service);
     const [friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id),groupsOf(req.user.id),subscriptionsOf(req.user.id),newsroomOf(req.user)]);
-    res.json({maker:isMaker(config,req.user),friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom});
+    res.json({admin:isAdmin(req.user),maker:isMaker(config,req.user),friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom});
   }));
   app.post('/api/notifications/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE notifications SET seen=TRUE WHERE user_id=$1',[req.user.id]);res.json({ok:true});}));
   // Bitmap downloads for printers. Range requests let firmware 0.3+ fetch a message in
@@ -398,7 +404,7 @@ export function createApp(service,config,simulators=new Map()) {
     const deviceRows=await db.rows('SELECT * FROM devices ORDER BY state_at DESC,created_at DESC');
     const [devices,users,releases,ota,invites,jobs,tokens]=await Promise.all([
       Promise.all(deviceRows.map(adminDevice)),
-      db.rows('SELECT id,username,display_name,created_at,channel_maker FROM users ORDER BY created_at').then(rows=>rows.map(u=>({...u,always_maker:config.adminUsernames.includes(u.username)}))),
+      db.rows('SELECT id,username,display_name,created_at,channel_maker,is_admin FROM users ORDER BY created_at').then(rows=>rows.map(u=>({...u,named_admin:config.adminUsernames.includes(u.username)}))),
       db.rows('SELECT id,board,version,sha256,size,created_at,notes FROM releases ORDER BY created_at DESC'),
       db.rows('SELECT o.*,r.version,r.board FROM ota_deployments o LEFT JOIN releases r ON r.id=o.release_id ORDER BY o.created_at DESC LIMIT 30'),
       db.one('SELECT count(*) FILTER (WHERE used_by IS NULL AND expires>$1)::int AS open,count(*)::int AS total FROM pilot_invites',[Date.now()]),
@@ -598,6 +604,21 @@ export function createApp(service,config,simulators=new Map()) {
       await service.audit(tx,req.user.id,'ota_dispatched',d.id);
       service.log(d.id,'info',`Firmware-update naar ${r.version} klaargezet door @${req.user.username}.`);
     });res.json(result);
+  }));
+  // Who may open Beheer. Nobody switches themselves off, so there is always an admin left.
+  app.post('/api/admin/users/:id/admin',auth,admin,asyncRoute(async(req,res)=>{
+    uuid.parse(req.params.id);requireThat(!req.viaToken,403,'Doe dit in de browser (Beheer).');
+    const {enabled}=z.object({enabled:z.boolean()}).parse(req.body);
+    await db.tx(async tx=>{
+      const me=await tx.one(`SELECT u.*,${anyAdmin} FROM users u WHERE u.id=$1`,[req.user.id]);
+      requireThat(isAdmin(me),403,'Alleen voor beheerders.');
+      requireThat(enabled||req.params.id!==me.id,400,'Jezelf kun je niet uitzetten. Vraag het een andere beheerder.');
+      requireThat(await tx.one('UPDATE users SET is_admin=$2 WHERE id=$1 RETURNING id',[req.params.id,enabled]),404,'Gebruiker niet gevonden.');
+      // The first choice closes Beheer for everybody else: whoever makes it stays in.
+      if(enabled && openToAll(me))await tx.query('UPDATE users SET is_admin=TRUE WHERE id=$1',[me.id]);
+      await service.audit(tx,me.id,enabled?'admin_on':'admin_off',req.params.id);
+    });
+    res.json({ok:true});
   }));
   // Who may run channels (the Redactie).
   app.post('/api/admin/users/:id/maker',auth,admin,asyncRoute(async(req,res)=>{

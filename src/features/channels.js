@@ -37,15 +37,14 @@ export async function readSlip(bytes) {
   return {bytes:Buffer.from(pack(threshold(gray),info.width,info.height).buffer),height:info.height,exact:gray.every(v=>v===0||v===255)};
 }
 
-// Who may run channels. While everyone is an admin (ADMIN_MODE is not 'restricted'), being
-// one says nothing, so then only the switch in Beheer and ADMIN_USERNAMES count.
-export const isMaker = (config,user) => !!user && (!!user.channel_maker || config.adminUsernames.includes(user.username));
+// Who may run channels: admins, and whoever an admin switched on as maker in Beheer.
+export const isMaker = (config,user) => !!user && (!!user.channel_maker || !!user.is_admin || config.adminUsernames.includes(user.username));
 
 export const channelMethods = {
   async channelEditor(tx,channelId,userId,{owner=false}={}) {
     const channel=await tx.one('SELECT c.* FROM channels c JOIN channel_editors e ON e.channel_id=c.id WHERE c.id=$1 AND e.user_id=$2',[channelId,userId]);
     requireThat(channel,404,'Abonnement niet gevonden.');
-    requireThat(isMaker(this.config,await tx.one('SELECT username,channel_maker FROM users WHERE id=$1',[userId])),403,'De redactie is alleen voor makers.');
+    requireThat(isMaker(this.config,await tx.one('SELECT username,channel_maker,is_admin FROM users WHERE id=$1',[userId])),403,'De redactie is alleen voor makers.');
     if(owner)requireThat(channel.owner_id===userId,403,'Alleen de eigenaar van het abonnement kan dit.');
     return channel;
   },
@@ -212,7 +211,7 @@ export function channelPostRouter(service) {
     requireThat(match,401,'Stuur de sleutel van je abonnement mee: Authorization: Bearer pfk_…');
     req.key=await db.one('SELECT * FROM channel_keys WHERE token_hash=$1',[hash(match[1])]);
     requireThat(req.key,401,'Sleutel onbekend of ingetrokken.');
-    requireThat(isMaker(service.config,await db.one('SELECT username,channel_maker FROM users WHERE id=$1',[req.key.user_id])),403,'Wie deze sleutel maakte, mag geen bonnen meer plaatsen.');
+    requireThat(isMaker(service.config,await db.one('SELECT username,channel_maker,is_admin FROM users WHERE id=$1',[req.key.user_id])),403,'Wie deze sleutel maakte, mag geen bonnen meer plaatsen.');
     if(now()-Number(req.key.last_used_at||0)>60000)await db.query('UPDATE channel_keys SET last_used_at=$2 WHERE id=$1',[req.key.id,now()]);
     next();
   }));
@@ -310,11 +309,11 @@ export function channelRoutes(app,{service,db,auth,asyncRoute,uuid,admin}) {
       db.rows('SELECT u.id,u.username,u.display_name,u.avatar FROM channel_editors e JOIN users u ON u.id=e.user_id WHERE e.channel_id=$1 ORDER BY e.created_at',[c.id]),
       db.rows('SELECT k.id,k.label,k.created_at,k.last_used_at,u.display_name AS made_by FROM channel_keys k JOIN users u ON u.id=k.user_id WHERE k.channel_id=$1 ORDER BY k.created_at',[c.id]),
       c.public?[]:db.rows('SELECT u.id,u.username,u.display_name,u.avatar,s.paused,(d.id IS NOT NULL) AS has_printer FROM channel_subscribers s JOIN users u ON u.id=s.user_id LEFT JOIN devices d ON d.owner_id=u.id AND d.designated=TRUE WHERE s.channel_id=$1 AND s.named ORDER BY u.display_name',[c.id]),
-      db.rows(`SELECT u.id,u.username,u.display_name,u.avatar,u.channel_maker FROM relationships r JOIN users u ON u.id=CASE WHEN r.a=$1 THEN r.b ELSE r.a END
+      db.rows(`SELECT u.id,u.username,u.display_name,u.avatar,u.channel_maker,u.is_admin FROM relationships r JOIN users u ON u.id=CASE WHEN r.a=$1 THEN r.b ELSE r.a END
         WHERE (r.a=$1 OR r.b=$1) AND r.state='accepted' AND NOT EXISTS(SELECT 1 FROM channel_editors e WHERE e.channel_id=$2 AND e.user_id=u.id) ORDER BY u.display_name`,[req.user.id,c.id]),
       issuesOf(c.id,false,60),
     ]);
-    return {...overview.find(x=>x.id===c.id),editors,keys,people,candidates:friends.filter(f=>isMaker(service.config,f)).map(({channel_maker,...f})=>f),issues};
+    return {...overview.find(x=>x.id===c.id),editors,keys,people,candidates:friends.filter(f=>isMaker(service.config,f)).map(({channel_maker,is_admin,...f})=>f),issues};
   });
   // Posting from the editor on the site: the exact pixels that were on screen.
   route('post','/api/channels/:id/issues',async(req,res)=>{
@@ -351,7 +350,7 @@ export function channelRoutes(app,{service,db,auth,asyncRoute,uuid,admin}) {
   manage('editors',async(tx,c,req)=>{
     const id=person(req),[a,b]=[req.user.id,id].sort();
     requireThat(await tx.one("SELECT a FROM relationships WHERE a=$1 AND b=$2 AND state='accepted'",[a,b]),403,'Alleen een vriend kan mee in de redactie.');
-    requireThat(isMaker(service.config,await tx.one('SELECT username,channel_maker FROM users WHERE id=$1',[id])),403,'Deze vriend is nog geen maker. Een beheerder zet dat aan in Beheer.');
+    requireThat(isMaker(service.config,await tx.one('SELECT username,channel_maker,is_admin FROM users WHERE id=$1',[id])),403,'Deze vriend is nog geen maker. Een beheerder zet dat aan in Beheer.');
     await tx.query('INSERT INTO channel_editors(channel_id,user_id,created_at) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[c.id,id,now()]);
     await service.notify(tx,id,'channel_editor');
   },{owner:true});

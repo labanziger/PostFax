@@ -470,7 +470,10 @@ function simCards() {
 // ---------- data ----------
 async function loadSnapshot() {
   const before = new Map(state.dispatch.map(m => [m.id, m.state]));
-  Object.assign(state, await api('/api/snapshot'));
+  const {admin:isAdmin, ...data} = await api('/api/snapshot');
+  Object.assign(state, data);
+  // Someone may have become an admin, or stopped being one, while the page was open.
+  state.session.admin = isAdmin; admin.me = state.session.user.id;
   state.loaded = true;
   const printed = state.dispatch.filter(m => before.has(m.id) && before.get(m.id) !== 'printed' && m.state === 'printed');
   for (const m of printed) state.celebrate.add(m.id);
@@ -649,7 +652,7 @@ async function tick() {
   ticks++;
   const r = route();
   try {
-    if (r === '/admin') { await refreshAdmin(); if (ticks % 6) return; }
+    if (r === '/admin' && state.session.admin) { await refreshAdmin(); if (ticks % 6) return; }
     const underway = state.dispatch.some(m => ACTIVE.includes(m.state) || (m.state === 'pending' && Date.now() - Number(m.created_at) < 3600000));
     const due = ['/printer','/sent','/redactie'].includes(r) || underway ? ticks % 2 === 0 : ticks % 6 === 0;
     if (!due) {

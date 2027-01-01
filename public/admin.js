@@ -1,7 +1,7 @@
 // Admin portal: every printer, its logs, remote actions, firmware and invites.
 import {$, esc, api, toast, confirmAction, copyText, patch, logList, ago, stamp, ledInfo} from './ui.js';
 
-export const admin = {data:null, logs:[], device:null, level:'all', older:true, invite:null, firmware:null, token:null, channels:[]};
+export const admin = {data:null, logs:[], device:null, level:'all', older:true, invite:null, firmware:null, token:null, channels:[], me:null};
 const BAD_RESETS = new Set([4,5,6,7,9,14,15]);
 const BOARDS = {5:'lolin_c3_mini', 9:'lolin_s3_mini'};
 const boardLabel = b => ({lolin_c3_mini:'ESP32-C3', lolin_s3_mini:'ESP32-S3'})[b] || b || 'onbekend board';
@@ -179,12 +179,17 @@ function jobsSection(data) {
   return `<details data-key="admin-jobs"><summary class="section-title">LAATSTE PRINTOPDRACHTEN</summary><div class="table-wrap"><table><thead><tr><th>Printer</th><th>Soort</th><th>Status</th><th>Wanneer</th></tr></thead><tbody>${data.jobs.map(j => `<tr><td>${esc(name(j.device_id))}</td><td>${esc(j.kind)} · ${j.height} rijen</td><td><span class="badge ${j.state === 'printed' ? 'green' : ['failed','uncertain'].includes(j.state) ? 'red' : ''}">${esc(j.state)}</span>${j.error ? `<br><span class="small-copy">${esc(j.error)}</span>` : ''}${j.attempts > 1 ? `<br><span class="small-copy">poging ${j.attempts}</span>` : ''}</td><td class="small-copy">${esc(ago(j.created_at))}</td></tr>`).join('')}</tbody></table></div></details>`;
 }
 
+function roleSwitches(u) {
+  const boss = u.is_admin || u.named_admin, me = u.id === admin.me;
+  const box = (action, label, on, fixed) => `<label class="role-switch"><span>${label}</span><input type="checkbox" class="switch" data-action="${action}" data-id="${esc(u.id)}" data-name="${esc(u.display_name)}" ${on ? 'checked' : ''} ${fixed ? `disabled title="${esc(fixed)}"` : ''} aria-label="${esc(u.display_name)}: ${label}"></label>`;
+  return `<div class="role-switches">${box('admin-boss', 'Beheerder', boss, u.named_admin ? 'Vast ingesteld op de server' : boss && me ? 'Jezelf kun je niet uitzetten' : '')}${box('admin-maker', 'Maker', boss || u.channel_maker, boss ? 'Een beheerder is altijd maker' : '')}</div>`;
+}
 function peopleSection(data) {
   const owned = id => data.devices.filter(d => d.owner?.id === id).length;
   return `<section class="panel">
     <h2>MENSEN.</h2>
-    <ul class="plain-list">${data.users.map(u => `<li><div><strong>${esc(u.display_name)}</strong> <span class="mono small-copy">@${esc(u.username)}</span><br><span class="small-copy muted">sinds ${esc(stamp(u.created_at))} · ${owned(u.id)} printer${owned(u.id) === 1 ? '' : 's'}</span></div><label class="maker-switch small-copy"><span>Maker</span><input type="checkbox" class="switch" data-action="admin-maker" data-id="${esc(u.id)}" ${u.channel_maker || u.always_maker ? 'checked' : ''} ${u.always_maker ? 'disabled title="Beheerders zijn altijd maker"' : ''} aria-label="${esc(u.display_name)} is maker"></label></li>`).join('')}</ul>
-    <p class="small-copy muted">Makers zien de Redactie en kunnen abonnementen maken.</p>
+    <ul class="plain-list">${data.users.map(u => `<li><div><strong>${esc(u.display_name)}</strong> <span class="mono small-copy">@${esc(u.username)}</span><br><span class="small-copy muted">sinds ${esc(stamp(u.created_at))} · ${owned(u.id)} printer${owned(u.id) === 1 ? '' : 's'}</span></div>${roleSwitches(u)}</li>`).join('')}</ul>
+    <p class="small-copy muted">Beheerders zien Beheer en kunnen bij ieders printer. Makers zien de Redactie en kunnen abonnementen maken. Een beheerder is altijd ook maker.</p>
     <h3 class="section-title">UITNODIGEN</h3>
     <p class="small-copy">${data.invites.open} open uitnodiging${data.invites.open === 1 ? '' : 'en'}. Een code is 30 dagen geldig en werkt één keer.</p>
     ${admin.invite ? `<div class="invite-box"><span class="code-display">${esc(admin.invite.code)}</span><button class="button small" data-action="copy" data-text="${esc(`${location.origin}/account?invite=${admin.invite.code}`)}">Kopieer uitnodigingslink</button></div>` : ''}
@@ -284,6 +289,14 @@ export const adminActions = {
     const done = await deviceAction(button.dataset.id, button.dataset.kind, extra);
     if (done && button.dataset.kind === 'forget') { history.replaceState({}, '', '/admin'); }
     if (done) await refreshAdmin();
+  },
+  'admin-boss': async box => {
+    const {id, name} = box.dataset, on = box.checked;
+    const sure = await confirmAction(on ? `${name} beheerder maken?` : `${name} geen beheerder meer?`, on ? 'Deze persoon kan dan bij alle printers, kan mensen uitnodigen en kan anderen beheerder maken.' : 'Deze persoon ziet Beheer niet meer. Sleutels voor pfx van deze persoon werken ook niet meer.', on ? 'Beheerder maken' : 'Uitzetten');
+    if (!sure) { box.checked = !on; return; }
+    await api(`/api/admin/users/${id}/admin`, {enabled: on});
+    toast(on ? `${name} is nu beheerder.` : `${name} is geen beheerder meer.`);
+    box.blur(); await refreshAdmin();
   },
   'admin-maker': async box => {
     await api(`/api/admin/users/${box.dataset.id}/maker`, {enabled: box.checked});

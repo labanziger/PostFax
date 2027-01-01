@@ -43,7 +43,7 @@ Groepsleden kunnen elkaar via de groep post sturen zonder vrienden te zijn. Een 
 
 ## Abonnementen
 
-Een abonnement kan van iedereen zijn: een buurt, een vereniging, één persoon. Wat de redactie plaatst, komt bij elke abonnee met een printer in de wachtrij. Alleen makers kunnen plaatsen en beheren: accounts uit `ADMIN_USERNAMES` en wie een beheerder in Beheer op Maker zet (`POST /api/admin/users/{UUID}/maker` met `{enabled}`, alleen vanuit de browser). Wie geen maker meer is, kan niets meer plaatsen, ook niet met een sleutel. In de code heet een abonnement `channel` en een geplaatste bon `issue`.
+Een abonnement kan van iedereen zijn: een buurt, een vereniging, één persoon. Wat de redactie plaatst, komt bij elke abonnee met een printer in de wachtrij. Alleen makers kunnen plaatsen en beheren: beheerders, en wie een beheerder in Beheer op Maker zet (`POST /api/admin/users/{UUID}/maker` met `{enabled}`, alleen vanuit de browser). Wie geen maker meer is, kan niets meer plaatsen, ook niet met een sleutel. In de code heet een abonnement `channel` en een geplaatste bon `issue`.
 
 ### Plaatsen met een sleutel: `/api/post`
 
@@ -130,7 +130,7 @@ PNG/JPEG/WebP, maximaal 4 MB, maximaal 16 miljoen decodepixels. Crop is genormal
 
 ## Beheer
 
-Alleen accounts die expliciet in `ADMIN_USERNAMES` staan.
+Alleen beheerders: wie een andere beheerder in Beheer aanzet, en accounts in `ADMIN_USERNAMES`. Zolang nog niemand beheerder is, mag elk account erin (behalve met `ADMIN_MODE=restricted`); de eerste keuze sluit dat af, en wie kiest blijft zelf beheerder.
 
 | Methode / pad | Body / werking |
 |---|---|
@@ -142,6 +142,7 @@ Alleen accounts die expliciet in `ADMIN_USERNAMES` staan.
 | GET `/api/admin/devices/{ID}` | één printer volledig: ruwe state, laatste 20 commands (state, sent_at, ack_at), updates en jobs |
 | GET `/api/admin/devices/{ID}/logs` | `?limit=` (max 500), `?before=<id>` en `?since=<ms>` nieuwste eerst; `?after=<id>` oudste eerst, om een log te volgen |
 | POST `/api/admin/devices/{ID}/action` | ook `{action:'watch',minutes:0–30}`: de printer pollt zo lang elke 2 s. Commands geven `command_id` terug |
+| POST `/api/admin/users/{UUID}/admin`, `/maker` | `{enabled}`; alleen vanuit de browser. Jezelf uitzetten als beheerder kan niet |
 | GET/POST/DELETE `/api/admin/tokens` | sleutels voor `scripts/pfx.js`; POST alleen vanuit de browser, de sleutel komt één keer terug |
 
 Met `Authorization: Bearer pfx_…` (een sleutel uit Beheer) werken alle `/api/admin`-routes zonder cookie of CSRF, behalve sleutels maken en ontkoppelen, sleutel wissen of vergeten. Andere routes weigeren een sleutel.
