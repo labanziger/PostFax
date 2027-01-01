@@ -1,7 +1,7 @@
 // Admin portal: every printer, its logs, remote actions, firmware and invites.
 import {$, esc, api, toast, confirmAction, copyText, patch, logList, ago, stamp, ledInfo} from './ui.js';
 
-export const admin = {data:null, logs:[], device:null, level:'all', older:true, invite:null, firmware:null, token:null};
+export const admin = {data:null, logs:[], device:null, level:'all', older:true, invite:null, firmware:null, token:null, channels:[]};
 const BAD_RESETS = new Set([4,5,6,7,9,14,15]);
 const BOARDS = {5:'lolin_c3_mini', 9:'lolin_s3_mini'};
 const boardLabel = b => ({lolin_c3_mini:'ESP32-C3', lolin_s3_mini:'ESP32-S3'})[b] || b || 'onbekend board';
@@ -20,7 +20,7 @@ export function adminDeviceIdFromPath(path = location.pathname) {
 }
 
 export async function loadAdmin() {
-  admin.data = await api('/api/admin');
+  [admin.data, admin.channels] = await Promise.all([api('/api/admin'), api('/api/admin/channels')]);
   const id = adminDeviceIdFromPath();
   if (id !== admin.device) { admin.device = id; admin.logs = []; admin.older = true; }
   if (id) await loadLogs();
@@ -212,8 +212,16 @@ export function adminPage() {
     <h2 class="section-title">PRINTERS / ${data.devices.length}</h2>
     <div id="admin-devices" class="admin-devices">${adminDevicesHtml()}</div>
     <div class="admin-grid">${firmwareSection(data)}<div id="admin-people">${peopleSection(data)}</div></div>
+    <div id="admin-channels">${channelsSection()}</div>
     <div id="admin-tables">${otaSection(data)}${jobsSection(data)}</div>
   </div>`;
+}
+// Public channels, and private ones somebody reported.
+function channelsSection() {
+  if (!admin.channels.length) return '';
+  const list = admin.channels.slice().sort((a, b) => b.reports.length - a.reports.length);
+  return `<h2 class="section-title">ABONNEMENTEN / ${list.length}</h2><ul class="plain-list admin-channels">${list.map(c => `<li><div><strong>${esc(c.name)}</strong> <span class="small-copy muted">@${esc(c.owner)} · ${c.public ? 'openbaar' : 'besloten'} · ${c.subscribers} ${c.subscribers === 1 ? 'abonnee' : 'abonnees'}</span>${c.description ? `<br><span class="small-copy">${esc(c.description)}</span>` : ''}${c.reports.map(r => `<p class="small-copy warn-text">Melding van @${esc(r.username)}, ${esc(ago(r.created_at))}: ${esc(r.reason)}</p>`).join('')}</div>
+    <div class="actions">${c.suspended_at ? '<span class="badge red">Stilgezet</span>' : `<a class="link-button" href="/abonnement/${esc(c.code)}" data-route>Bekijk</a>`}<button class="button small secondary" data-action="admin-channel" data-id="${esc(c.id)}" data-kind="${c.suspended_at ? 'restore' : 'suspend'}" data-name="${esc(c.name)}">${c.suspended_at ? 'Weer toestaan' : 'Stilzetten'}</button></div></li>`).join('')}</ul>`;
 }
 const adminDevicesHtml = () => admin.data.devices.length ? admin.data.devices.map(deviceTile).join('') : '<div class="empty">Nog geen printer heeft zich gemeld.</div>';
 
@@ -226,6 +234,7 @@ export async function refreshAdmin() {
   } else {
     patch('#admin-devices', adminDevicesHtml());
     patch('#admin-people', peopleSection(admin.data));
+    patch('#admin-channels', channelsSection());
     patch('#admin-tables', otaSection(admin.data) + jobsSection(admin.data));
   }
 }
@@ -274,6 +283,13 @@ export const adminActions = {
     const done = await deviceAction(button.dataset.id, button.dataset.kind, extra);
     if (done && button.dataset.kind === 'forget') { history.replaceState({}, '', '/admin'); }
     if (done) await refreshAdmin();
+  },
+  'admin-channel': async button => {
+    const stop = button.dataset.kind === 'suspend';
+    if (stop && !(await confirmAction(`${button.dataset.name} stilzetten?`, 'Niemand kan er nog iets in plaatsen of zich abonneren. Bonnen die wachten, worden weggegooid.', 'Stilzetten'))) return;
+    await api(`/api/admin/channels/${button.dataset.id}/${button.dataset.kind}`, {});
+    await refreshAdmin();
+    toast(stop ? 'Stilgezet.' : 'Het abonnement mag weer. De meldingen zijn gewist.');
   },
   'admin-log-level': async button => { admin.level = button.dataset.level; patch('#admin-logs', logsPanel()); },
   'admin-copy-logs': async () => {

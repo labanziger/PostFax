@@ -21,6 +21,7 @@ import {deviceHttpRouter} from './device-http.js';
 import {maintenanceRouter,upkeep} from './maintenance.js';
 import {waveRoutes} from './features/waves.js';
 import { groupRoutes } from './features/groups.js';
+import { channelRoutes,channelPostRouter } from './features/channels.js';
 import {durableLimiter} from './rate-limit.js';
 
 const username=z.string().trim().toLowerCase().pipe(z.string().regex(/^[a-z0-9_]{3,24}$/,'Gebruik 3–24 kleine letters, cijfers of underscores.'));
@@ -51,6 +52,7 @@ export function createApp(service,config,simulators=new Map()) {
   app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],styleSrcAttr:["'unsafe-inline'"],imgSrc:["'self'",'data:','blob:'],connectSrc:["'self'"],fontSrc:["'self'"],workerSrc:["'self'"],manifestSrc:["'self'"],upgradeInsecureRequests:config.production?[]:null}},strictTransportSecurity:config.production?undefined:false}));
   app.use('/api/device/v1',deviceHttpRouter(service));
   app.use('/api/internal',maintenanceRouter(service));
+  app.use('/api/post',channelPostRouter(service));
   app.use(express.json({limit:config.serverless?4000000:'24mb'}));
   app.use(session({name:'postfax.sid',secret:config.sessionSecret,store:new DatabaseSessionStore(db),resave:false,saveUninitialized:false,rolling:true,cookie:{httpOnly:true,sameSite:'lax',secure:config.production,maxAge:30*86400000}}));
   app.use(passport.initialize());app.use(passport.session());
@@ -110,7 +112,7 @@ export function createApp(service,config,simulators=new Map()) {
       info:{mac:s.mac||null,ip:s.ip||null,chip:s.chip||null,uptime_ms:s.uptime_ms??null,free_heap:s.free_heap??null,reset_label:resetReasons[s.reset_reason]??null,connected_at:Number(d.connected_at||0),created_at:Number(d.created_at||0)},
     };
   };
-  const queueOf=deviceId=>db.rows("SELECT m.id,m.state,m.height,m.created_at,m.error,m.attempts,m.group_name,u.username AS sender,u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.device_id=$1 AND m.kind='personal' AND m.state NOT IN ('printed','discarded') ORDER BY m.position",[deviceId]);
+  const queueOf=deviceId=>db.rows("SELECT m.id,m.state,m.height,m.created_at,m.error,m.attempts,m.group_name,m.channel_name,u.username AS sender,u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.device_id=$1 AND m.kind='personal' AND m.state NOT IN ('printed','discarded') ORDER BY m.position",[deviceId]);
   const numbers=(row,...keys)=>{for(const key of keys)if(row[key]!=null)row[key]=Number(row[key]);return row;};
   const logsOf=(deviceId,limit=20,before=null)=>db.rows(`SELECT id,at,source,level,message FROM device_logs WHERE device_id=$1${before?' AND id<$3':''} ORDER BY id DESC LIMIT $2`,before?[deviceId,limit,before]:[deviceId,limit]).catch(()=>[]);
   const myDevices=async userId=>{
@@ -204,6 +206,7 @@ export function createApp(service,config,simulators=new Map()) {
   // Waves: registered before the generic friend actions below.
   const {wavesOf}=waveRoutes(app,{service,db,auth,asyncRoute,uuid});
   const {groupsOf}=groupRoutes(app,{service,db,auth,asyncRoute,uuid,onlineSince:()=>Date.now()-150000});
+  const {subscriptionsOf,newsroomOf}=channelRoutes(app,{service,db,auth,admin,asyncRoute,uuid});
   app.post('/api/friends/:id/:action',auth,asyncRoute(async(req,res)=>{uuid.parse(req.params.id);res.json(await service.relationship(req.user.id,req.params.id,req.params.action));}));
   app.get('/api/devices',auth,asyncRoute(async(req,res)=>res.json(await myDevices(req.user.id))));
   app.get('/api/devices/unclaimed',auth,asyncRoute(async(req,res)=>res.json(await unclaimedDevices())));
@@ -318,7 +321,7 @@ export function createApp(service,config,simulators=new Map()) {
     const {results}=await service.sendBitmap(req.user,{recipientIds:[...new Set(data.recipient_id?[data.recipient_id]:data.recipient_ids)],groupIds:[...new Set(data.group_ids)],only:data.only},data.bitmap,data.height);
     res.status(201).json(data.recipient_id?results[0]:{results});
   }));
-  const dispatchOf=userId=>db.rows("SELECT m.id,m.state,m.created_at,m.printed_at,m.height,m.error,m.attempts,m.group_name,coalesce(m.send_id,m.id) AS send_id,u.username AS recipient,u.display_name,EXISTS(SELECT 1 FROM message_previews p WHERE p.message_id=m.id) AS preview FROM messages m JOIN users u ON u.id=m.recipient_id WHERE m.sender_id=$1 AND m.kind='personal' ORDER BY m.position DESC LIMIT 300",[userId]);
+  const dispatchOf=userId=>db.rows("SELECT m.id,m.state,m.created_at,m.printed_at,m.height,m.error,m.attempts,m.group_name,coalesce(m.send_id,m.id) AS send_id,u.username AS recipient,u.display_name,EXISTS(SELECT 1 FROM message_previews p WHERE p.message_id=m.id) AS preview FROM messages m JOIN users u ON u.id=m.recipient_id WHERE m.sender_id=$1 AND m.kind='personal' AND m.issue_id IS NULL ORDER BY m.position DESC LIMIT 300",[userId]);
   // What you sent, as an image. Only for the sender; a preview never changes, so it may be cached.
   app.get('/api/messages/:id/preview.png',auth,asyncRoute(async(req,res)=>{
     uuid.parse(req.params.id);
@@ -335,7 +338,7 @@ export function createApp(service,config,simulators=new Map()) {
   app.post('/api/messages/:id/withdraw',auth,asyncRoute(async(req,res)=>{
     uuid.parse(req.params.id);
     await db.tx(async tx=>{
-      const m=await tx.one("SELECT * FROM messages WHERE id=$1 AND sender_id=$2 AND kind='personal'",[req.params.id,req.user.id]);
+      const m=await tx.one("SELECT * FROM messages WHERE id=$1 AND sender_id=$2 AND kind='personal' AND issue_id IS NULL",[req.params.id,req.user.id]);
       requireThat(m,404,'Bericht niet gevonden.');
       requireThat(['pending','authorized','failed','uncertain'].includes(m.state),409,'Dit bericht is al geprint of onderweg naar de printer.');
       await service.discardTx(tx,m,'withdrawn');
@@ -345,8 +348,8 @@ export function createApp(service,config,simulators=new Map()) {
   app.get('/api/notifications',auth,asyncRoute(async(req,res)=>res.json(await db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]))));
   app.get('/api/snapshot',auth,asyncRoute(async(req,res)=>{
     await upkeep(service);
-    const [friends,devices,dispatch,notifications,unclaimed,waves,groups]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id),groupsOf(req.user.id)]);
-    res.json({friends,devices,dispatch,notifications,unclaimed,waves,groups});
+    const [friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id),groupsOf(req.user.id),subscriptionsOf(req.user.id),newsroomOf(req.user.id)]);
+    res.json({friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom});
   }));
   app.post('/api/notifications/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE notifications SET seen=TRUE WHERE user_id=$1',[req.user.id]);res.json({ok:true});}));
   // Bitmap downloads for printers. Range requests let firmware 0.3+ fetch a message in
@@ -629,7 +632,7 @@ export function createApp(service,config,simulators=new Map()) {
   const publicDir=fileURLToPath(new URL('../public/',import.meta.url));
   app.get('/sw.js',(req,res,next)=>{res.set('Cache-Control','no-cache');next();});
   app.use(express.static(publicDir,{etag:true,maxAge:0}));
-  app.get(['/','/send','/printing-room','/friends','/groep/:code','/dispatch','/sent','/press','/printer','/account','/claim','/simulator','/handleiding','/admin','/admin/*splat'],(req,res)=>res.sendFile(path.join(publicDir,'index.html')));
+  app.get(['/','/send','/printing-room','/friends','/groep/:code','/abonnement/:code','/redactie','/redactie/:id','/dispatch','/sent','/press','/printer','/account','/claim','/simulator','/handleiding','/admin','/admin/*splat'],(req,res)=>res.sendFile(path.join(publicDir,'index.html')));
   app.use((err,req,res,next)=>{
     if(res.headersSent)return next(err);
     let status=err.status||500,message=err.message;

@@ -3,7 +3,7 @@ import {$, esc, api, toast, confirmAction, copyText} from './ui.js';
 
 const firstName = u => String(u?.display_name || u?.username || '?').split(' ')[0];
 const link = g => `${location.origin}/groep/${g.code}`;
-const face = u => u.avatar ? `<img class="avatar tiny" src="${esc(u.avatar)}" alt="">` : `<span class="avatar tiny" aria-hidden="true">${esc((u.display_name || u.username || '?')[0].toUpperCase())}</span>`;
+export const face = u => u.avatar ? `<img class="avatar tiny" src="${esc(u.avatar)}" alt="">` : `<span class="avatar tiny" aria-hidden="true">${esc((u.display_name || u.username || '?')[0].toUpperCase())}</span>`;
 const button = (kind, id, label, cls, more = '') => `<button class="${cls}" data-action="group-${kind}" data-id="${esc(id)}" ${more}>${label}</button>`;
 
 function invitation(g) {
@@ -44,8 +44,9 @@ const nameField = (value = '') => `<label class="field"><span>Naam</span><input 
 function picker(people) {
   return people.length ? `<fieldset class="group-pick"><legend>Wie nodig je uit?</legend>${people.map(f => `<label class="check"><input type="checkbox" value="${esc(f.id)}">${face(f)}<span>${esc(f.display_name)}</span></label>`).join('')}</fieldset>` : '';
 }
-function open(title, body, save, label) {
+export function openDialog(title, body, save, label) {
   const dialog = $('#group-dialog');
+  if (dialog.open) dialog.close();
   dialog.innerHTML = `<div class="slip-view"><div class="slip-view-head"><h2 id="group-title">${title}</h2><button class="slip-close" data-action="group-close" aria-label="Sluiten">✕</button></div>
     <form id="group-form">${body}<p class="form-error" id="group-error" role="alert"></p>${label ? `<button class="button red wide" type="submit">${label}</button>` : ''}</form></div>`;
   const form = $('#group-form', dialog);
@@ -54,13 +55,19 @@ function open(title, body, save, label) {
     const submit = form.querySelector('[type=submit]');
     if (!submit || submit.disabled) return;
     submit.disabled = true;
-    try { await save({name:$('#group-name')?.value.trim(), ids:[...form.querySelectorAll('input[type=checkbox]:checked')].map(x => x.value)}); }
+    try { await save({name:$('#group-name')?.value.trim(), ids:[...form.querySelectorAll('input[type=checkbox]:checked')].map(x => x.value), form}); }
     catch (e) { $('#group-error').textContent = e.message; }
     finally { submit.disabled = false; }
   });
   dialog.showModal();
 }
-const close = () => $('#group-dialog').close();
+export const closeDialog = () => $('#group-dialog').close();
+export async function shareLink(url, title, text) {
+  if (!navigator.share) return copyText(url);
+  try { await navigator.share({title, text, url}); }
+  catch (e) { if (e.name !== 'AbortError') await copyText(url); }
+}
+const open = openDialog, close = closeDialog;
 
 export function actions({state, go, refresh}) {
   const find = b => state.groups.find(g => g.id === b.dataset.id);
@@ -88,9 +95,7 @@ export function actions({state, go, refresh}) {
     'group-invite': async b => { const g = find(b); if (g) invite(g); },
     'group-share': async b => {
       const g = find(b);
-      if (!navigator.share) return copyText(link(g));
-      try { await navigator.share({title:`PostFax-groep ${g.name}`, text:`Doe mee met ${g.name} op PostFax`, url:link(g)}); }
-      catch (e) { if (e.name !== 'AbortError') await copyText(link(g)); }
+      return shareLink(link(g), `PostFax-groep ${g.name}`, `Doe mee met ${g.name} op PostFax`);
     },
     'group-rename': async b => {
       const g = find(b);

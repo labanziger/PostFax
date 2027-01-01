@@ -60,7 +60,7 @@ export const waveMethods = {
     const friend=chosen||await tx.one(`SELECT u.id,u.username FROM relationships r JOIN users u ON u.id=CASE WHEN r.a=$1 THEN r.b ELSE r.a END
       WHERE (r.a=$1 OR r.b=$1) AND r.state='accepted'
       ORDER BY GREATEST(
-        coalesce((SELECT max(m.created_at) FROM messages m WHERE m.kind='personal' AND ((m.sender_id=$1 AND m.recipient_id=u.id) OR (m.sender_id=u.id AND m.recipient_id=$1))),0),
+        coalesce((SELECT max(m.created_at) FROM messages m WHERE m.kind='personal' AND m.issue_id IS NULL AND ((m.sender_id=$1 AND m.recipient_id=u.id) OR (m.sender_id=u.id AND m.recipient_id=$1))),0),
         coalesce((SELECT max(w.created_at) FROM waves w WHERE (w.from_user=$1 AND w.to_user=u.id) OR (w.from_user=u.id AND w.to_user=$1)),0)) DESC,u.display_name LIMIT 1`,[device.owner_id]);
     if(!friend){this.log(device.id,'info','Knop lang: nog geen vrienden om naar te zwaaien.');return;}
     const result=await this.waveTx(tx,device.owner_id,friend.id,'button');

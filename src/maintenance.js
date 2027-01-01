@@ -22,6 +22,9 @@ export async function maintain(service,{clean=true}={}){
         for(const job of jobs)await service.stopBatch(tx,job,'connection_lost',true);
       }
     });
+    // Channel issues that stopped halfway, and ones nobody printed in time.
+    try{await service.expireIssues();await service.deliverIssues();}
+    catch(error){console.error('Abonnementen bezorgen mislukt:',error.code||error.name);}
     if(clean){
       await service.clean();
       await db.query("INSERT INTO maintenance_state(name,ran_at) VALUES('clean',$1) ON CONFLICT(name) DO UPDATE SET ran_at=EXCLUDED.ran_at",[Date.now()]);

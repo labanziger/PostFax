@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { renderComposition, renderClaim, previewFromRaw } from './raster.js';
 import { waveMethods, WAVE_GLOW_MS } from './features/waves.js';
 import { groupMethods } from './features/groups.js';
+import { channelMethods } from './features/channels.js';
 
 export { WAVE_GLOW_MS };
 
@@ -218,6 +219,7 @@ export class PostFaxService {
         await tx.query("INSERT INTO relationships(a,b,requester,state,blocked_by,updated_at) VALUES($1,$2,$3,'blocked',$3,$4) ON CONFLICT(a,b) DO UPDATE SET state='blocked',blocked_by=$3,updated_at=$4",[a,b,userId,now()]);
         const messages=await tx.rows("SELECT * FROM messages WHERE ((sender_id=$1 AND recipient_id=$2) OR (sender_id=$2 AND recipient_id=$1)) AND state IN ('pending','authorized','failed','uncertain')",[userId,target]);
         for(const m of messages)await this.discardTx(tx,m,'blocked');
+        await this.blockChannels(tx,userId,target);
       } else if(action==='remove' || action==='cancel' || action==='unblock') {
         requireThat(existing,404,'Relatie niet gevonden.');
         if(existing.state==='blocked')requireThat(action==='unblock' && existing.blocked_by===userId,403,'Alleen de blokkerende gebruiker kan dit opheffen.');
@@ -418,7 +420,12 @@ export class PostFaxService {
     await this.scheduleDelete(tx,message.render_id);
     await this.led(tx,message.device_id);
   }
-  async scheduleDelete(tx,renderId) {if(renderId)await tx.query('INSERT INTO deletions(render_id,created_at) VALUES($1,$2) ON CONFLICT DO NOTHING',[renderId,now()]);}
+  // The print file of a channel issue is shared: it goes once everybody is done with it.
+  async scheduleDelete(tx,renderId) {
+    if(!renderId)return;
+    await tx.query(`INSERT INTO deletions(render_id,created_at) SELECT $1::text,$2::bigint WHERE NOT EXISTS(SELECT 1 FROM renders r WHERE r.id=$1 AND r.purpose='issue' AND (
+      EXISTS(SELECT 1 FROM channel_issues i WHERE i.render_id=r.id AND i.state='sending') OR EXISTS(SELECT 1 FROM messages m WHERE m.render_id=r.id AND m.state NOT IN ('printed','discarded')))) ON CONFLICT DO NOTHING`,[renderId,now()]);
+  }
   // The firmware reports printed: trust it, also for an attempt that already timed out.
   async complete(tx,job) {
     if(job.state==='printed')return;
@@ -427,7 +434,7 @@ export class PostFaxService {
     await tx.query("UPDATE commands SET payload=payload-'bitmap',state='completed' WHERE job_id=$1",[job.id]);
     if(message){
       await this.scheduleDelete(tx,message.render_id);
-      if(message.kind==='personal')await this.notify(tx,message.sender_id,'device_reported_printed');
+      if(message.kind==='personal' && !message.issue_id)await this.notify(tx,message.sender_id,'device_reported_printed');
     }
     if(job.batch_id && !(await tx.one("SELECT id FROM jobs WHERE batch_id=$1 AND state='authorized'",[job.batch_id])))await tx.query("UPDATE batches SET state='complete' WHERE id=$1",[job.batch_id]);
     this.log(job.device_id,'info',`${message?.kind==='claim'?'Claimbon':message?.kind==='calibration'?'Testbon':'Bericht'} ${short(job.id)} geprint.`);
@@ -548,10 +555,11 @@ export class PostFaxService {
         if(d.auto_print)await this.autoAuthorize(tx,d.id);
         if(!deviceReady(d) || await tx.one("SELECT id FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[d.id]))continue;
         if(await this.otaRunning(tx,d.id))continue;
-        const job=await tx.one("SELECT j.*,m.render_id,m.height,m.sender_id,m.recipient_id,m.group_id,m.kind,m.position FROM jobs j JOIN messages m ON m.id=j.message_id JOIN batches b ON b.id=j.batch_id WHERE j.device_id=$1 AND j.state='authorized' AND b.state='active' ORDER BY m.position LIMIT 1",[d.id]);
+        const job=await tx.one("SELECT j.*,m.render_id,m.height,m.sender_id,m.recipient_id,m.group_id,m.issue_id,m.channel_id,m.kind,m.position FROM jobs j JOIN messages m ON m.id=j.message_id JOIN batches b ON b.id=j.batch_id WHERE j.device_id=$1 AND j.state='authorized' AND b.state='active' ORDER BY m.position LIMIT 1",[d.id]);
         if(!job)continue;
-        if(job.kind==='personal' && job.sender_id!==job.recipient_id){
-          if(!(await this.mayMail(tx,job.sender_id,job.recipient_id,job.group_id))){await this.discardTx(tx,{id:job.message_id,device_id:d.id,render_id:job.render_id,state:'authorized'},'friendship_revoked');continue;}
+        if(job.kind==='personal'){
+          const allowed=job.issue_id?await this.mayPrintIssue(tx,job):await this.mayMail(tx,job.sender_id,job.recipient_id,job.group_id);
+          if(!allowed){await this.discardTx(tx,{id:job.message_id,device_id:d.id,render_id:job.render_id,state:'authorized'},job.issue_id?'unsubscribed':'friendship_revoked');continue;}
         }
         try {validateBitmap(p.bitmap_width_px,job.height,await this.storage.get(job.render_id));}
         catch {await this.stopBatch(tx,job,'bitmap_missing_or_invalid');continue;}
@@ -643,6 +651,7 @@ export class PostFaxService {
         await tx.query('DELETE FROM message_previews WHERE message_id=$1',[m.id]);
         await tx.query('DELETE FROM messages WHERE id=$1',[m.id]);
       }
+      await tx.query("DELETE FROM channel_issues i WHERE i.state<>'sending' AND i.created_at<$1 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.issue_id=i.id)",[now()-90*86400000]);
       await tx.query('DELETE FROM batches WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE batch_id=batches.id) AND created_at<$1',[now()-86400000]);
       await tx.query('DELETE FROM claims WHERE expires<$1',[now()-86400000]);
       await tx.query("DELETE FROM commands WHERE job_id IS NULL AND state NOT IN ('queued','sending') AND created_at<$1 AND NOT EXISTS(SELECT 1 FROM ota_deployments WHERE command_id=commands.id)",[now()-30*86400000]);
@@ -667,4 +676,4 @@ export class PostFaxService {
   }
 }
 // Feature modules add their methods to the service; they share its database and helpers.
-Object.assign(PostFaxService.prototype, waveMethods, groupMethods);
+Object.assign(PostFaxService.prototype, waveMethods, groupMethods, channelMethods);

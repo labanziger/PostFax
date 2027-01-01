@@ -3,10 +3,11 @@ import {admin, adminPage, loadAdmin, refreshAdmin, adminActions, adminForms, adm
 import * as composer from './composer.js';
 import * as keepsakes from './keepsakes.js';
 import * as groups from './groups.js';
+import * as channels from './channels.js';
 import {guidePage, guideActions, LEDS, ledDot, presses, pressChip, apiFieldHtml} from './guide.js';
 
 const state = {
-  session:null, friends:[], devices:[], dispatch:[], unclaimed:[], users:[], sims:[], waves:[], groups:[], joining:null, search:'',
+  session:null, friends:[], devices:[], dispatch:[], unclaimed:[], users:[], sims:[], waves:[], groups:[], joining:null, channels:[], newsroom:[], channelSearch:'', channelResults:null, reading:null, desk:null, search:'',
   thumbs:new Map(), celebrate:new Set(), shownWaves:new Set(),
   authMode: localStorage.getItem('postfax.known') ? 'login' : 'register', avatar:undefined, claimTried:false,
 };
@@ -32,8 +33,8 @@ const badge = ([cls, label]) => `<span class="badge ${cls}">${esc(label)}</span>
 
 // ---------- routing ----------
 const ALIASES = {'/printing-room':'/send', '/dispatch':'/sent', '/press':'/printer', '/claim':'/printer'};
-const route = (path = location.pathname) => path.startsWith('/admin') ? '/admin' : path.startsWith('/groep/') ? '/groep' : ALIASES[path] || path;
-const TITLES = {'/':'PostFax','/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/groep':'Groep — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax', '/handleiding':'Handleiding — PostFax'};
+const route = (path = location.pathname) => path.startsWith('/admin') ? '/admin' : path.startsWith('/groep/') ? '/groep' : path.startsWith('/abonnement/') ? '/abonnement' : path.startsWith('/redactie') ? '/redactie' : ALIASES[path] || path;
+const TITLES = {'/':'PostFax','/send':'Stuur iets — PostFax', '/friends':'Vrienden — PostFax', '/groep':'Groep — PostFax', '/abonnement':'Abonnement — PostFax', '/redactie':'Redactie — PostFax', '/sent':'Verzonden — PostFax', '/printer':'Printer — PostFax', '/account':'Account — PostFax', '/admin':'Beheer — PostFax', '/simulator':'Proefprinters — PostFax', '/handleiding':'Handleiding — PostFax'};
 
 const firstName = u => String(u?.display_name || u?.username || '?').split(' ')[0];
 const buzz = pattern => { try { navigator.vibrate?.(pattern); } catch { /* not supported */ } };
@@ -44,7 +45,7 @@ function avatar(user, large = false) {
 }
 
 function shell() {
-  const user = state.session?.user, current = route();
+  const user = state.session?.user, page = route(), current = ['/groep','/abonnement','/redactie'].includes(page) ? '/friends' : page;
   const incoming = state.friends.filter(f => f.relationship === 'pending' && f.requester !== user?.id).length + state.groups.filter(g => g.state === 'invited').length;
   const waiting = state.devices.reduce((n, d) => n + d.queue.length, 0);
   const waved = state.waves.some(w => w.direction === 'in' && !w.seen_at);
@@ -95,8 +96,8 @@ function authPage() {
   const params = new URLSearchParams(location.search), invite = params.get('invite') || '';
   if (!state.authTouched && (invite || params.has('nieuw'))) state.authMode = 'register';
   if (!state.authTouched && params.has('inloggen')) state.authMode = 'login';
-  const register = state.authMode === 'register', claiming = location.pathname === '/claim', joining = route() === '/groep';
-  return `<div class="page"><div class="auth-grid"><div class="auth-intro"><h1 class="inked">${claiming ? 'BIJNA<br>GEKOPPELD.' : joining ? 'BIJNA IN<br>DE GROEP.' : register ? 'ACCOUNT<br>MAKEN.' : 'INLOGGEN.'}</h1>${claiming ? '<p>Log in of maak een account. Daarna is de printer van jou.</p>' : joining ? '<p>Log in of maak een account. Daarna kun je meedoen.</p>' : ''}</div>
+  const register = state.authMode === 'register', claiming = location.pathname === '/claim', joining = route() === '/groep', reading = route() === '/abonnement';
+  return `<div class="page"><div class="auth-grid"><div class="auth-intro"><h1 class="inked">${claiming ? 'BIJNA<br>GEKOPPELD.' : joining ? 'BIJNA IN<br>DE GROEP.' : reading ? 'BIJNA<br>ABONNEE.' : register ? 'ACCOUNT<br>MAKEN.' : 'INLOGGEN.'}</h1>${claiming ? '<p>Log in of maak een account. Daarna is de printer van jou.</p>' : joining ? '<p>Log in of maak een account. Daarna kun je meedoen.</p>' : reading ? '<p>Log in of maak een account. Daarna kun je je abonneren.</p>' : ''}</div>
   <div class="panel"><div class="auth-tabs" role="tablist"><button data-action="auth-tab" data-mode="login" class="${!register ? 'active' : ''}">Inloggen</button><button data-action="auth-tab" data-mode="register" class="${register ? 'active' : ''}">Nieuw hier</button></div>
   <form data-form="auth">
     ${register ? '<label class="field"><span>Jouw naam</span><input name="display_name" required maxlength="48" autocomplete="name" placeholder="Hoe mogen vrienden je noemen?"></label>' : ''}
@@ -140,6 +141,7 @@ function searchResults() {
 function friendsPage() {
   return `<div class="page">${pageTop('VRIENDEN.')}<div id="friends-content">${friendsContent()}</div>
   <div id="groups-content">${groups.section(state)}</div>
+  <div id="channels-content">${channels.section(state)}</div>${channels.searchBlock(state)}
   <h2 class="section-title">VRIEND ZOEKEN</h2><form data-form="search" class="friend-search"><label class="visually-hidden" for="user-search">Zoek</label><input id="user-search" class="search-input" value="${esc(state.search)}" type="search" maxlength="48" placeholder="Naam of @gebruikersnaam" autocapitalize="none"><button class="button" type="submit">Zoek</button></form><div id="search-results" class="friends-grid">${searchResults()}</div></div>`;
 }
 
@@ -264,7 +266,7 @@ function troubleHtml(d) {
 
 function queueItem(m) {
   const active = ACTIVE.includes(m.state);
-  return `<li class="queue-item"><div><strong>Van ${esc(m.sender_name || m.sender || '?')}${m.group_name ? ` aan ${esc(m.group_name)}` : ''}</strong><div class="small-copy muted">${esc(ago(m.created_at))} · ~${esc(cm(paperMm(m.height)))}</div>${m.error && !active ? `<div class="small-copy warn-text">${esc(errorText(m.error))}</div>` : ''}</div>
+  return `<li class="queue-item"><div><strong>${m.channel_name ? `Abonnement ${esc(m.channel_name)}` : `Van ${esc(m.sender_name || m.sender || '?')}${m.group_name ? ` aan ${esc(m.group_name)}` : ''}`}</strong><div class="small-copy muted">${esc(ago(m.created_at))} · ~${esc(cm(paperMm(m.height)))}</div>${m.error && !active ? `<div class="small-copy warn-text">${esc(errorText(m.error))}</div>` : ''}</div>
     <div class="actions">${active ? badge(['blue','Wordt geprint']) : `<button class="button small" data-action="resolve" data-kind="print" data-id="${m.id}">Print nu</button><button class="link-button" data-action="resolve" data-kind="discard" data-id="${m.id}">Weggooien</button>`}</div></li>`;
 }
 function statusCard(d) {
@@ -548,9 +550,11 @@ async function loadData() {
   if (!state.session.user) return;
   const r = route();
   await loadSnapshot();
-  if (r === '/friends') state.users = await api('/api/users?q=' + encodeURIComponent(state.search));
+  if (r === '/friends') [state.users] = await Promise.all([api('/api/users?q=' + encodeURIComponent(state.search)), channels.search(state)]);
   if (r === '/sent') await loadThumbs();
   if (r === '/groep') state.joining = await groups.loadJoin();
+  if (r === '/abonnement') state.reading = await channels.loadReading();
+  if (r === '/redactie') state.desk = await channels.loadNewsroom();
   if (r === '/simulator' && state.session.simulator) state.sims = await api('/api/dev/sim');
   if (r === '/admin' && state.session.admin) await loadAdmin();
 }
@@ -569,6 +573,8 @@ function paint({refresh = false} = {}) {
   else if (r === '/send') html = sendPage();
   else if (r === '/friends') html = friendsPage();
   else if (r === '/groep') html = groups.joinPage(state);
+  else if (r === '/abonnement') html = channels.readingPage(state);
+  else if (r === '/redactie') html = channels.newsroomPage(state);
   else if (r === '/sent') html = sentPage();
   else if (r === '/printer') html = printerPage();
   else if (r === '/account') html = accountPage();
@@ -591,6 +597,7 @@ const composerContext = {
       const others = g.members.filter(m => m.state === 'member' && m.id !== state.session.user.id && m.has_printer);
       return {id:g.id, group:true, name:g.name, members:others.map(m => m.id), ready:others.length > 0, online:others.some(m => m.printer_online)};
     }));
+    list.push(...state.newsroom.filter(c => !c.suspended).map(c => ({id:c.id, channel:true, name:c.name, reach:c.reach, ready:true, online:false})));
     if (state.devices.length) list.push({id:state.session.user.id, name:'Mijzelf', username:state.session.user.username, avatar:state.session.user.avatar, ready:true, online:state.devices.some(d => d.online), self:true});
     return list;
   },
@@ -604,7 +611,7 @@ async function go(url, replace = false) {
   history[replace ? 'replaceState' : 'pushState']({}, '', target.pathname + target.search + target.hash);
   const token = ++go.token;
   // Logged in with data already loaded: show the page at once, fresh data follows.
-  const instant = !!(state.session?.user && state.loaded) && route(target.pathname) !== '/groep';
+  const instant = !!(state.session?.user && state.loaded) && !['/groep','/abonnement'].includes(route(target.pathname)) && !/^\/redactie\/./.test(target.pathname);
   if (instant) { paint(); window.scrollTo({top:0}); }
   const done = loading();
   try { await loadData(); } finally { done(); }
@@ -644,7 +651,7 @@ async function tick() {
   try {
     if (r === '/admin') { await refreshAdmin(); if (ticks % 6) return; }
     const underway = state.dispatch.some(m => ACTIVE.includes(m.state) || (m.state === 'pending' && Date.now() - Number(m.created_at) < 3600000));
-    const due = ['/printer','/sent'].includes(r) || underway ? ticks % 2 === 0 : ticks % 6 === 0;
+    const due = ['/printer','/sent','/redactie'].includes(r) || underway ? ticks % 2 === 0 : ticks % 6 === 0;
     if (!due) {
       // Between snapshots, only ask for waves: a wave should arrive within seconds.
       state.waves = await api('/api/waves');
@@ -661,6 +668,8 @@ async function tick() {
     patch('#sent-list', sentList());
     patch('#friends-content', friendsContent());
     patch('#groups-content', groups.section(state));
+    patch('#channels-content', channels.section(state));
+    if (r === '/redactie') { state.desk = await channels.loadNewsroom(); if (route() === '/redactie') patch('#main', channels.newsroomPage(state)); }
     if (r === '/send') composer.refreshRecipients();
   } catch { /* transient; try again next tick */ }
 }
@@ -688,6 +697,7 @@ const actions = {
   ...adminActions,
   ...guideActions,
   ...groups.actions({state, go, refresh: async () => { await loadSnapshot(); shell(); patch('#groups-content', groups.section(state)); }}),
+  ...channels.actions({state, go, refresh: async () => { await loadData(); $('#main').__html = null; paint({refresh:true}); }}),
   'auth-tab': async b => { state.authMode = b.dataset.mode; state.authTouched = true; paint(); },
   copy: async b => copyText(b.dataset.text),
   install: async () => { if (!deferredInstall) return; deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; paint(); },
@@ -695,7 +705,7 @@ const actions = {
     await api('/api/auth/logout', {});
     composer.clearDraft();
     state.session = await api('/api/session'); setCsrf(state.session.csrf);
-    Object.assign(state, {friends:[], devices:[], dispatch:[], unclaimed:[], users:[], groups:[], waves:[]});
+    Object.assign(state, {friends:[], devices:[], dispatch:[], unclaimed:[], users:[], groups:[], waves:[], channels:[], newsroom:[], channelResults:null, channelSearch:'', reading:null, desk:null});
     await go('/');
   },
   friend: async b => {
@@ -788,7 +798,7 @@ const forms = {
     state.session = await api('/api/session'); setCsrf(state.session.csrf);
     localStorage.setItem('postfax.known', '1');
     await loadSnapshot();
-    if (location.pathname === '/claim' || route() === '/groep') await go(location.pathname + location.search, true);
+    if (location.pathname === '/claim' || ['/groep','/abonnement','/redactie'].includes(route())) await go(location.pathname + location.search, true);
     else await go(state.devices.length ? '/send' : '/printer', true);
     toast(`Welkom, ${state.session.user.display_name}.`);
   },
@@ -797,6 +807,10 @@ const forms = {
     state.search = $('#user-search').value;
     state.users = await api('/api/users?q=' + encodeURIComponent(state.search));
     patch('#search-results', searchResults());
+  },
+  'channel-search': async () => {
+    state.channelSearch = $('#channel-search').value;
+    await channels.search(state); patch('#channel-results', channels.results(state));
   },
   rename: async (data, form) => {
     await api(`/api/devices/${form.dataset.id}/action`, {action:'rename', name:data.name});
@@ -853,6 +867,14 @@ document.addEventListener('input', event => {
     label.style.setProperty('--sw', hex); label.classList.add('on');
     const warn = $(`#color-warn-${CSS.escape(el.dataset.id)}`);
     if (warn) warn.textContent = colorWarning(hex)?.text || '';
+    return;
+  }
+  if (el.id === 'channel-search') {
+    state.channelSearch = el.value;
+    clearTimeout(state.channelTimer);
+    state.channelTimer = setTimeout(async () => {
+      try { await channels.search(state); patch('#channel-results', channels.results(state)); } catch {}
+    }, 300);
     return;
   }
   if (el.id !== 'user-search') return;

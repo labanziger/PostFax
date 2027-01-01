@@ -41,6 +41,58 @@ Alleen de ontvanger accepteert/declinet een pending verzoek. Alleen de requester
 
 Groepsleden kunnen elkaar via de groep post sturen zonder vrienden te zijn. Een blokkade gaat altijd voor.
 
+## Abonnementen
+
+Een abonnement kan van iedereen zijn: een buurt, een vereniging, één persoon. Wat de redactie plaatst, komt bij elke abonnee met een printer in de wachtrij. In de code heet een abonnement `channel` en een geplaatste bon `issue`.
+
+### Plaatsen met een sleutel: `/api/post`
+
+Voor scripts en programma's. Maak de sleutel in de Redactie bij het abonnement, onder Automatisch. Je ziet hem één keer. De sleutel hoort bij één abonnement en kan alleen daarin plaatsen, opvragen en intrekken. Geen cookie, sessie of CSRF nodig.
+
+```sh
+curl -X POST "https://post-fax.vercel.app/api/post?id=weer-2027-01-01&title=Weerbericht" \
+  -H "Authorization: Bearer $ABONNEMENT_SLEUTEL" \
+  -H "Content-Type: image/png" \
+  --data-binary @weer.png
+```
+
+| Methode | Werking |
+|---|---|
+| POST `/api/post?id=…&title=…` | De body is de PNG zelf: precies 384 pixels breed, 1–3900 hoog, hoogstens 4 MB. Zwart-wit wordt pixel voor pixel geprint, zonder schalen of rasteren. Grijs wordt zwart (donkerder dan 128) of wit, doorzichtig wordt wit; `exact:false` zegt dat er grijs in zat |
+| GET `/api/post?id=…` | hoe het ermee staat; `id` is je eigen id of dat van PostFax |
+| DELETE `/api/post?id=…` | intrekken: waar de bon nog wacht, wordt hij niet geprint |
+
+- `id` (hoogstens 200 tekens): kies er zelf een per bon. Hetzelfde id nog eens met dezelfde afbeelding geeft 200 met `duplicate:true` en print niets dubbel, ook als de bon is ingetrokken. Met een andere afbeelding is het 409. Zonder `id` is elke aanvraag een nieuwe bon. Een id wordt minstens 90 dagen onthouden.
+- `title` (hoogstens 80 tekens): alleen te zien op de site, niet op de bon.
+- Volgorde: wacht op het antwoord voor je de volgende stuurt, dan komen de bonnen bij iedereen in die volgorde in de wachtrij.
+
+Antwoord, 201 bij een nieuwe bon:
+
+```json
+{"id":"…","ref":"weer-2027-01-01","title":"Weerbericht","state":"sent","height":640,"length_mm":93,"created_at":1798800000000,"expires_at":1799404800000,"printers":{"total":3,"printed":0,"waiting":3,"stopped":0},"duplicate":false,"exact":true}
+```
+
+`state`: `sending` (aangenomen, het uitdelen gaat vanzelf verder), `sent` of `withdrawn`. `printers` telt printers, nooit wie: `printed` is door de printer gemeld, `stopped` is ingetrokken, verlopen, opgezegd of weggegooid. `total:0` is geen fout: er is dan nog geen abonnee met een printer, en wie later abonnee wordt, krijgt deze bon niet.
+
+Fouten: 400 (de uitleg zegt wat er mis is met de PNG), 401 sleutel onbekend of ingetrokken, 403 abonnement stilgezet, 404 bon onbekend, 409 id al gebruikt, 413 te groot. Bij 5xx of een verbroken verbinding: nog eens sturen met hetzelfde `id`.
+
+### Op de site (met login)
+
+| Methode / pad | Werking |
+|---|---|
+| GET `/api/channels/search?q=` | openbare abonnementen die je nog niet hebt, met `rhythm` (aantal en gemiddelde hoogte over 30 dagen) |
+| GET `/api/channels/by-code/{code}` | wat de pagina `/abonnement/{code}` toont; eerdere bonnen van een besloten abonnement alleen voor abonnees en redactie |
+| POST `/api/channels/by-code/{code}/subscribe`, `/report` | abonneren; melden met `{reason}` |
+| POST `/api/channels/{UUID}/pause`, `/unsubscribe` | `{paused}`; opzeggen gooit ook weg wat nog wacht |
+| POST `/api/channels` | `{name,description,public,keep_days}` → `{id}`; `keep_days:null` laat bonnen altijd wachten |
+| GET `/api/channels/{UUID}` | redactie: cijfers, bonnen, makers, sleutels; namen van abonnees alleen bij een besloten abonnement |
+| POST `/api/channels/{UUID}/issues` | redactie: `{bitmap,height,id?,title?}`, zelfde antwoord als `/api/post` |
+| POST `/api/channels/{UUID}/issues/{UUID}/withdraw`, `/keys`, `/keys/{UUID}/revoke`, `/leave` | redactie |
+| POST `/api/channels/{UUID}/settings`, `/link`, `/editors`, `/editors/remove`, `/owner`, `/subscribers/remove`, `/delete` | alleen de eigenaar |
+| GET `/api/admin/channels`, POST `/api/admin/channels/{UUID}/suspend`, `/restore` | Beheer: openbare en gemelde abonnementen, stilzetten |
+
+Een abonnement geeft niemand het recht om gewone post te sturen. Een blokkade gaat altijd voor; dat wordt vlak voor het printen nog eens nagekeken.
+
 ## Apparaten en post
 
 | Methode / pad | Body / werking |

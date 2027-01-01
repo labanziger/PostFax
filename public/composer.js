@@ -55,6 +55,7 @@ const fontsReady = Promise.all(['400 20px "PF Sans"', '700 20px "PF Sans"', '20p
   .map(f => document.fonts?.load(f).catch(() => {}))).then(() => { wrapCache.clear(); requestRender(); });
 
 const uid = () => Math.random().toString(36).slice(2, 10);
+const checksum = bytes => { let h = 2166136261; for (const b of bytes) h = Math.imul(h ^ b, 16777619); return (h >>> 0).toString(36); };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const byId = id => doc?.layers.find(l => l.id === id);
 const today = opts => new Intl.DateTimeFormat('nl-NL', opts).format(new Date());
@@ -112,23 +113,26 @@ const isEmpty = () => doc.layers.every(l => l.header || blank(l));
 // ---------- document & history ----------
 function headerLayer() {
   const u = ctx.state.session.user;
-  return {id:uid(), type:'text', header:true, x:16, y:14, w:352, rot:0, text:headerText(u, toGroups()), size:16, font:'mono', align:'left', bold:true, invert:false};
+  const text = headerText(u, toGroups(), toChannel());
+  return {id:uid(), type:'text', header:true, auto:text, x:16, y:14, w:352, rot:0, text, size:16, font:'mono', align:'left', bold:true, invert:false};
 }
-const headerText = (u, groups) => `POSTFAX VAN @${u.username} · ${today({day:'numeric', month:'short', year:'numeric'}).toUpperCase()}${groups.length ? `\nAAN ${groups.map(g => g.name.toUpperCase()).join(' + ')}` : ''}`;
+// A slip for one channel carries its name, like the title of a paper.
+const headerText = (u, groups, channel) => channel ? `${channel.name.toUpperCase()} · ${today({day:'numeric', month:'short', year:'numeric'}).toUpperCase()}` : `POSTFAX VAN @${u.username} · ${today({day:'numeric', month:'short', year:'numeric'}).toUpperCase()}${groups.length ? `\nAAN ${groups.map(g => g.name.toUpperCase()).join(' + ')}` : ''}`;
 const OWN_HEADER = /^POSTFAX VAN @\S+ · \d{1,2} \S+ \d{4}(\nAAN [^\n]*)?$/;
 // Post that only goes to groups says so on the slip. Next to loose friends it would be
 // wrong for them, because everyone gets the same slip.
 const toGroups = () => { const to = doc ? chosen() : []; return to.every(r => r.group) ? to : []; };
+const toChannel = () => { const to = doc ? chosen() : []; return to.length === 1 && to[0].channel ? to[0] : null; };
 // Keep the header right for today and for whoever is chosen, unless the user rewrote it.
 // When it gains or loses a line, everything below it moves along.
 function syncHeader() {
   if (!doc || sending || gesture || drawMode) return;
-  const h = doc.layers.find(l => l.header && OWN_HEADER.test(l.text));
+  const h = doc.layers.find(l => l.header && (l.text === l.auto || OWN_HEADER.test(l.text)));
   if (!h || editing) return;
-  const text = headerText(ctx.state.session.user, toGroups());
+  const text = headerText(ctx.state.session.user, toGroups(), toChannel());
   if (text === h.text) return;
   const before = extent(h).bottom;
-  h.text = text;
+  h.text = h.auto = text;
   const shift = extent(h).bottom - before;
   if (shift) for (const l of doc.layers) if (l !== h && extent(l).top >= before - 2) l.y += shift;
   requestRender(); saveDraft();
@@ -158,7 +162,7 @@ function saveDraft(now = false) {
   clearTimeout(saveTimer);
   const write = () => {
     if (!doc) return;
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({layers:doc.layers.filter(l => !l.live), length:doc.length, recipients:doc.recipients, only:doc.only})); }
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({layers:doc.layers.filter(l => !l.live), length:doc.length, recipients:doc.recipients, only:doc.only, key:doc.key})); }
     catch { /* storage full (big photos): the draft stays in memory for this visit */ }
   };
   now ? write() : saveTimer = setTimeout(write, 500);
@@ -439,28 +443,29 @@ function renderContext() {
 function chosen() {
   const list = ctx.recipients().filter(r => r.ready), picked = list.filter(r => doc.recipients.includes(r.id));
   if (picked.length) return picked;
-  const friends = list.filter(r => !r.self);
-  return friends.length === 1 ? friends : list.length === 1 ? list : [];
+  // A channel is always a choice of your own: it reaches people you may not know.
+  const people = list.filter(r => !r.channel), friends = people.filter(r => !r.self);
+  return friends.length === 1 ? friends : people.length === 1 ? people : [];
 }
-const firstOf = r => r.self ? 'jezelf' : r.group ? r.name : r.name.split(' ')[0];
+const firstOf = r => r.self ? 'jezelf' : r.group || r.channel ? r.name : r.name.split(' ')[0];
 const names = list => list.length < 2 ? list.map(firstOf).join('') : list.length > 4 ? `${list.length} mensen` : `${list.slice(0, -1).map(firstOf).join(', ')} en ${firstOf(list.at(-1))}`;
 // How many printers this slip goes to. Someone who is chosen twice gets it once, and after
 // a send that partly failed (doc.only) just the rest.
 function reach(to) {
-  const ids = new Set(to.flatMap(r => r.group ? r.members : [r.id]));
-  return doc.only ? doc.only.filter(id => ids.has(id)).length : ids.size;
+  const ids = new Set(to.filter(r => !r.channel).flatMap(r => r.group ? r.members : [r.id])), readers = to.reduce((n, r) => n + (r.channel ? r.reach : 0), 0);
+  return readers + (doc.only ? doc.only.filter(id => ids.has(id)).length : ids.size);
 }
 function renderSend() {
   if (!ui.send) return;
   syncHeader();
-  const list = ctx.recipients(), to = chosen(), count = reach(to), only = to.length === 1 && !to[0].self && !to[0].group ? to[0] : null;
+  const list = ctx.recipients(), to = chosen(), count = reach(to), only = to.length === 1 && !to[0].self && !to[0].group && !to[0].channel ? to[0] : null;
   if (!list.length) {
     ui.send.innerHTML = '<p class="small-copy send-empty">Nog niemand om naar te sturen. <a href="/friends" data-route>Voeg een vriend toe</a> of <a href="/printer" data-route>koppel je printer</a>.</p>';
     return;
   }
   const chip = f => {
     const on = to.some(r => r.id === f.id), name = f.self ? 'Mezelf' : f.name;
-    return `<button role="checkbox" aria-checked="${on}" aria-label="${esc(f.group ? `Groep ${name}` : name)}" class="recipient ${on ? 'on' : ''}" data-cmp="to" data-id="${esc(f.id)}" ${f.ready ? '' : `disabled title="${f.group ? 'Nog niemand anders met een printer' : 'Heeft nog geen printer'}"`}><span class="avatar tiny ${f.group ? 'is-group' : ''}">${f.avatar ? `<img src="${esc(f.avatar)}" alt="">` : esc((f.self ? '♥' : f.name[0] || '?').toUpperCase())}</span><span>${esc(f.group ? name : name.split(' ')[0])}</span>${f.online ? '<span class="online-dot" title="Printer online"></span>' : ''}</button>`;
+    return `<button role="checkbox" aria-checked="${on}" aria-label="${esc(f.group ? `Groep ${name}` : f.channel ? `Abonnement ${name}` : name)}" class="recipient ${on ? 'on' : ''}" data-cmp="to" data-id="${esc(f.id)}" ${f.ready ? '' : `disabled title="${f.group ? 'Nog niemand anders met een printer' : 'Heeft nog geen printer'}"`}><span class="avatar tiny ${f.group ? 'is-group' : f.channel ? 'is-channel' : ''}">${f.avatar ? `<img src="${esc(f.avatar)}" alt="">` : esc((f.self ? '♥' : f.name[0] || '?').toUpperCase())}</span><span>${esc(f.group || f.channel ? name : name.split(' ')[0])}</span>${f.online ? '<span class="online-dot" title="Printer online"></span>' : ''}</button>`;
   };
   const wave = only ? `<button class="wave-button" data-action="wave" data-id="${esc(only.id)}" data-name="${esc(firstOf(only))}" aria-label="Zwaai naar ${esc(firstOf(only))}" title="Zwaai: de printer van ${esc(firstOf(only))} gloeit roze"><span aria-hidden="true">👋</span></button>` : '';
   const scroll = ui.send.querySelector('.recipients')?.scrollLeft || 0;
@@ -796,7 +801,7 @@ async function sendNow() {
   if (editing) commitEdit();
   if (drawMode) exitDraw();
   gesture = null; pointers.clear();
-  const to = chosen();
+  const to = chosen(), rest = to.filter(r => !r.channel);
   if (!to.length) throw new Error('Kies eerst aan wie je het stuurt.');
   if (isEmpty()) throw new Error('Je papier is nog leeg.');
   if (tooLong()) throw new Error('Je papier is te lang.');
@@ -808,23 +813,32 @@ async function sendNow() {
   const bytes = pack(out.mono, WIDTH, out.height), thumb = thumbnail(canvas);
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  const body = {recipient_ids:to.filter(r => !r.group).map(r => r.id), group_ids:to.filter(r => r.group).map(r => r.id), bitmap:btoa(binary), height:out.height};
-  const {results} = await api('/api/messages', doc.only ? {...body, only:doc.only} : body);
+  // Channels first. Each one that has it is no longer chosen, so "Stuur" after a failure only
+  // repeats the rest. The id makes a repeat after a lost answer harmless as well.
+  const placed = [];
+  for (const c of to.filter(r => r.channel)) {
+    doc.key ??= uid() + uid(); saveDraft(true);
+    const issue = await api(`/api/channels/${c.id}/issues`, {bitmap:btoa(binary), height:out.height, id:`web-${doc.key}-${checksum(bytes)}`});
+    placed.push({...c, printers:issue.printers.total});
+    doc.recipients = to.filter(r => !placed.some(p => p.id === r.id)).map(r => r.id);
+  }
+  const body = {recipient_ids:rest.filter(r => !r.group).map(r => r.id), group_ids:rest.filter(r => r.group).map(r => r.id), bitmap:btoa(binary), height:out.height};
+  const {results} = rest.length ? await api('/api/messages', doc.only ? {...body, only:doc.only} : body) : {results:[]};
   const people = results.map(r => ({...r, self:r.recipient_id === ctx.state.session.user.id}));
   const sent = people.filter(r => r.id), failed = people.filter(r => r.error);
   for (const r of sent) keep(r.id, thumb);
-  localStorage.setItem('postfax.lastRecipient', to.map(r => r.id).join(','));
+  if (rest.length) localStorage.setItem('postfax.lastRecipient', rest.map(r => r.id).join(','));
   if (failed.length) {
     // Keep the paper, aimed at whoever did not get it, so "Stuur" only repeats those.
     const missed = failed.map(r => r.recipient_id);
     doc.only = missed;
-    doc.recipients = to.filter(r => r.group ? r.members.some(id => missed.includes(id)) : missed.includes(r.id)).map(r => r.id);
+    doc.recipients = rest.filter(r => r.group ? r.members.some(id => missed.includes(id)) : missed.includes(r.id)).map(r => r.id);
     saveDraft(true);
     ctx.sent?.();
     throw new Error(`Verstuurd naar ${names(sent)}. Niet gelukt voor ${names(failed)}: ${failed[0].error}`);
   }
   if (ui.root) await sendOff().catch(() => {});
-  doc.recipients = to.map(r => r.id);
+  doc.recipients = rest.map(r => r.id);
   doc = {...freshDoc(), recipients:doc.recipients};
   history = []; future = []; sel = null;
   saveDraft(true);
@@ -834,7 +848,7 @@ async function sendNow() {
   ui.root.classList.remove('sending-off');
   ui.sheet.querySelector('.send-postmark')?.remove();
   renderTop(); renderContext(); requestRender();
-  showSent(to, people);
+  showSent(to, people, placed);
 }
 // A postmark lands on the sheet, then it feeds away in jerks, like paper leaving a thermal printer.
 async function sendOff() {
@@ -855,15 +869,16 @@ async function sendOff() {
   ui.sheet.classList.add('feed');
   await wait(720);
 }
-function showSent(to, people) {
+function showSent(to, people, placed = []) {
   const sent = people.filter(r => r.id), now = sent.filter(r => r.state === 'authorized'), later = sent.filter(r => r.state !== 'authorized');
   const without = people.filter(r => r.no_printer), only = sent.length === 1 ? sent[0] : null, groups = to.filter(r => r.group);
   const how = only?.self
     ? (now.length ? 'Het komt nu uit je printer.' : 'Druk op de knop van je printer.')
     : only ? (now.length ? `Het komt nu uit de printer van ${only.name}.` : `Zodra ${only.name} op de knop drukt, komt het eruit.`)
     : [now.length && `Het komt nu uit de printer van ${names(now)}.`, later.length && `Bij ${names(later)} komt het eruit na een druk op de knop.`].filter(Boolean).join(' ');
-  const copy = esc([groups.length && `Naar ${groups.map(g => g.name).join(' en ')}.`, how, without.length && `${names(without)} ${without.length > 1 ? 'hebben' : 'heeft'} nog geen printer.`].filter(Boolean).join(' '));
-  ui.done.innerHTML = `<div class="sent-card"><h2>VERSTUURD.</h2><p>${copy}</p><div class="actions"><button class="button red" data-cmp="sent-close">Nog iets maken</button><a href="/sent" data-route class="button secondary">Verzonden</a></div></div>`;
+  const papers = placed.map(c => c.printers ? `${c.name} gaat naar ${c.printers === 1 ? '1 printer' : `${c.printers} printers`}.` : `Geplaatst in ${c.name}. Er zijn nog geen abonnees met een printer.`).join(' ');
+  const copy = esc([papers, groups.length && `Naar ${groups.map(g => g.name).join(' en ')}.`, how, without.length && `${names(without)} ${without.length > 1 ? 'hebben' : 'heeft'} nog geen printer.`].filter(Boolean).join(' '));
+  ui.done.innerHTML = `<div class="sent-card"><h2>${sent.length ? 'VERSTUURD.' : 'GEPLAATST.'}</h2><p>${copy}</p><div class="actions"><button class="button red" data-cmp="sent-close">Nog iets maken</button>${sent.length ? '<a href="/sent" data-route class="button secondary">Verzonden</a>' : `<a href="/redactie/${esc(placed[0]?.id || '')}" data-route class="button secondary">Redactie</a>`}</div></div>`;
   ui.done.hidden = false;
 }
 
