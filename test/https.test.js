@@ -364,3 +364,14 @@ for(const declared of [false,true])test(`Waves: app wave lights a friend's print
   await alice.request(`/api/friends/${b.id}/wave`,{},403);
   if(declared)assert.equal(pa.ledCommands+pb.ledCommands,0,'declared printers never get LED commands');
 });
+
+test('Power saving that is still on is switched off once; other heat settings stay',async t=>{
+  const r=await setup(t),sim=new HttpsSlipSimulator(r.base,{id:'slip-0000000000d1',secret:'d1'.repeat(16)}),base=sim.state.bind(sim);
+  const configs=()=>r.db.rows("SELECT payload FROM commands WHERE device_id=$1 AND type='config'",[sim.id]);
+  let heat={enabled:true,dots:11,time:120,interval:40},printer='idle';
+  sim.state=()=>({...base(),printer,settings:{...base().settings,heat}});
+  await sim.session();await sim.settle();assert.equal((await configs()).length,0);
+  heat={enabled:true,dots:3,time:100,interval:120};printer='busy';await sim.exchange();assert.equal((await configs()).length,0);
+  printer='idle';await sim.exchange();await sim.exchange();
+  const sent=await configs();assert.equal(sent.length,1);assert.deepEqual(sent[0].payload.heat,{enabled:false,dots:11,time:120,interval:40});
+});

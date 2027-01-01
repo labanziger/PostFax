@@ -486,6 +486,13 @@ export class PostFaxService {
           const jobs=await tx.rows("SELECT * FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[deviceId]);
           for(const j of jobs)await this.stopBatch(tx,j,'device_rebooted',true);
         }
+        // Power saving (ESC 7) is unknown to the EM5820, which prints it as "dx" above every slip.
+        // The site can no longer switch it on; a printer that still has it gets it switched off.
+        const heat=payload.settings?.heat;
+        if(heat?.enabled && Number(heat.dots)<=3 && payload.printer==='idle' && !(await this.activeJob(tx,deviceId)) && !(await tx.one("SELECT id FROM commands WHERE device_id=$1 AND type='config' AND (state='queued' OR created_at>$2) LIMIT 1",[deviceId,now()-3600000]))){
+          await this.addCommand(tx,deviceId,'config',{heat:{enabled:false,dots:11,time:120,interval:40}});
+          this.log(deviceId,'info','Zuinig printen gaat vanzelf uit: deze printer kent het niet en drukt er "dx" door af.');
+        }
         await this.led(tx,deviceId);
       });
       return;
