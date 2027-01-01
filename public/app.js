@@ -253,7 +253,7 @@ function troubles(d) {
   if (!d.online) list.push({kind:'bad', title:`Je printer is offline${d.state_at ? ` (laatst gezien ${ago(d.state_at)})` : ''}.`, body:`Kijk naar de led. <b>Uit</b>: geen stroom, controleer de stekker. <b>Rood</b>: geen wifi; hij blijft het zelf proberen. <b>Oranje</b>: wifi werkt, de server niet; meestal is dat zo over. <b>Blauw</b>: de hotspot staat open; verbind met <b>${esc(hotspotName(d))}</b> en kies je wifi.`, link:['hg-hulp','Alle oplossingen']});
   if (d.paper === 'out') list.push({kind:'bad', title:'Het papier is op.', body:'Leg een nieuwe rol van 58 mm erin, met de glanzende kant naar de printkop. Je post blijft bewaard.'});
   else if (d.paper === 'near_end') list.push({kind:'warn', title:'Het papier is bijna op.', body:'Leg alvast een nieuwe rol klaar.'});
-  if (d.queue.some(m => m.error === 'device_rebooted')) list.push({kind:'warn', title:'Je printer herstartte tijdens het printen.', body:`Bijna altijd is de voeding te zwak voor donkere stukken. Gebruik een adapter van minstens 2 A en een korte, dikke kabel.${set.power_save ? ' Zuinig printen staat al aan.' : ' Of zet <b>zuinig printen</b> aan: dat trekt minder stroom.'}`, fix: set.power_save || !d.online ? null : ['power_save', 'Zuinig printen aanzetten']});
+  if (d.queue.some(m => m.error === 'device_rebooted')) list.push({kind:'warn', title:'Je printer herstartte tijdens het printen.', body:`Bijna altijd is de voeding te zwak voor donkere stukken. Gebruik een adapter van minstens 2 A en een korte, dikke kabel.`});
   if (d.online && d.rssi != null && d.rssi <= -80) list.push({kind:'warn', title:'Het wifi-signaal is zwak.', body:'Zet de printer dichter bij de router of een versterker. Bij zwak signaal mislukken downloads vaker.'});
   if (d.auto_print && d.queue.some(m => m.state === 'pending' && Number(m.attempts) >= 3)) list.push({kind:'warn', title:'Automatisch printen gaf het op.', body:'Een bericht mislukte drie keer. Druk op <b>Print nu</b> of op de knop van de printer om het nog eens te proberen.'});
   return list;
@@ -310,9 +310,9 @@ function settingsPanel(d) {
       <label class="switch-row"><span><strong>'s Nachts rustig</strong><br><span class="small-copy">De led blijft uit en hij print niets vanzelf. Post wacht tot de ochtend, of tot je zelf op de knop drukt.</span></span><input type="checkbox" class="switch" data-action="quiet-toggle" data-id="${d.id}" ${quiet.on ? 'checked' : ''}></label>
       ${quiet.on ? `<div class="quiet-times"><label>Van <select data-quiet="from" data-id="${d.id}">${times(quiet.from)}</select></label><label>tot <select data-quiet="to" data-id="${d.id}">${times(quiet.to)}</select></label></div>` : ''}
     </div>
-    <div class="set-group"><h3>Printen</h3>
-      <label class="switch-row"><span><strong>Zuinig printen</strong><br><span class="small-copy">Verwarmt minder puntjes tegelijk. Trager, maar het trekt minder stroom. Zet dit aan als hij herstart tijdens het printen. ${onPrinter}</span></span><input type="checkbox" class="switch" data-action="setting-switch" data-key="power_save" data-id="${d.id}" ${set.power_save ? 'checked' : ''} ${offline ? 'disabled' : ''}></label>
-    </div>
+    ${set.power_save ? `<div class="set-group"><h3>Printen</h3>
+      <label class="switch-row"><span><strong>Zuinig printen</strong><br><span class="small-copy">Deze printer kent dit niet: hij drukt er alleen “dx” door af, boven elke bon. Zet het uit. ${onPrinter}</span></span><input type="checkbox" class="switch" data-action="setting-switch" data-key="power_save" data-id="${d.id}" checked ${offline ? 'disabled' : ''}></label>
+    </div>` : ''}
     <div class="set-group"><h3>Knop</h3>
       <div class="set-row"><div class="set-label"><strong>2 tel vasthouden zwaait naar</strong><span class="small-copy muted">Die printer gloeit dan 3 minuten roze.</span></div>
         <label class="visually-hidden" for="wave-${d.id}">Zwaai naar</label><select id="wave-${d.id}" class="select" data-wave-to data-id="${d.id}"><option value="">Wie je het laatst sprak${auto ? ` (nu ${esc(firstName(auto))})` : ''}</option>${friends.map(f => `<option value="${f.id}" ${set.wave_to === f.id ? 'selected' : ''}>${esc(f.display_name)}</option>`).join('')}</select></div>

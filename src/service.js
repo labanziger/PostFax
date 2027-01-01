@@ -480,7 +480,7 @@ export class PostFaxService {
         if(Number(d.state_at)===0 || reboot){
           const reason=resetReasons[payload.reset_reason]??payload.reset_reason??'?';
           this.log(deviceId,payload.reset_reason===9||payload.reset_reason===4?'warn':'info',`Online: firmware ${payload.fw||'?'} (${payload.board||'?'}), herstart door ${reason}, wifi "${payload.ssid||'?'}" ${payload.rssi??'?'} dBm, ${Math.round((payload.free_heap||0)/1024)} kB vrij, papier ${payload.paper}, CTS ${payload.printer_cts||'?'}.`);
-          if(payload.reset_reason===9)this.log(deviceId,'warn','Brown-out: de voeding zakte in. Gebruik een sterkere 5V-voeding (2A+) of zet de zuinige printstand aan in beheer.');
+          if(payload.reset_reason===9)this.log(deviceId,'warn','Brown-out: de voeding zakte in. Gebruik een sterkere 5V-voeding (2A+).');
         }else if(d.state?.paper && d.state.paper!==payload.paper)this.log(deviceId,payload.paper==='out'?'warn':'info',`Papier: ${d.state.paper} → ${payload.paper}`);
         if(reboot){
           const jobs=await tx.rows("SELECT * FROM jobs WHERE device_id=$1 AND state IN ('dispatched','accepted','printing')",[deviceId]);

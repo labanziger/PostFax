@@ -200,7 +200,7 @@ function troubleSection() {
     </div>
     <h3 class="hg-h3">Printen</h3>
     <div class="hg-qs">
-      ${problem('restart', ico('↻'), 'Hij herstart tijdens het printen', ['Dit is bijna altijd de voeding: een thermische printer trekt veel stroom bij donkere stukken, zoals foto’s.', 'Gebruik een adapter van <b>minstens 2 A</b> en een korte, dikke kabel. Een telefoonlader is vaak te zwak.', 'Zet op de site <b>Printer → Instellingen → Zuinig printen</b> aan. Dat is trager, maar trekt minder stroom.', 'Je post gaat niet verloren: hij staat weer klaar. Druk opnieuw als het probleem is opgelost.'])}
+      ${problem('restart', ico('↻'), 'Hij herstart tijdens het printen', ['Dit is bijna altijd de voeding: een thermische printer trekt veel stroom bij donkere stukken, zoals foto’s.', 'Gebruik een adapter van <b>minstens 2 A</b> en een korte, dikke kabel. Een telefoonlader is vaak te zwak.', 'Je post gaat niet verloren: hij staat weer klaar. Druk opnieuw als het probleem is opgelost.'])}
       ${problem('notout', dot('Post wacht'), 'Er wacht post, maar er komt niets uit', ['Druk één keer op de knop. Twee keer snel? Dan print hij alles.', 'Staat <b>Nachtrust</b> aan? Dan print hij ’s nachts niets vanzelf. Kijk bij Printer → Instellingen.', 'Is het papier op? Op de site staat dat bij Printer, onder Papier.'])}
       ${problem('blank', ico('□'), 'Er komt een lege bon uit', ['De rol zit andersom. Thermisch papier kleurt maar aan één kant: de glanzende kant moet naar de printkop.'])}
       ${problem('half', ico('✂'), 'De bon stopt halverwege', ['Druk op de knop: hij print het bericht opnieuw.', 'Gebeurt het vaak? Kijk dan bij "Hij herstart tijdens het printen" en bij het wifi-signaal op de site.'])}

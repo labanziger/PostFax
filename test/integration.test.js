@@ -158,6 +158,9 @@ test('Werkelijke HTTP → PostgreSQL → HTTPS-polling → bitmapdownload → Sl
     await bob.request(url,{mail_color:'#000010'},'POST',400);
     await bob.request(url,{mail_color:'red'},'POST',400);
     await bob.request(url,{nope:1},'POST',400);
+    // The EM5820 prints ESC 7 as "dx": power saving can only be switched off.
+    await bob.request(url,{power_save:true},'POST',400);
+    await bob.request(url,{power_save:false});
     await bob.request(url,{mail_color:'#7a3cff',mail_effect:'breathe'});
     const mine=(await bob.request('/api/devices')).find(d=>d.id===simB.id);
     assert.equal(mine.settings.mail_color,'#7A3CFF');assert.equal(mine.settings.mail_effect,'breathe');

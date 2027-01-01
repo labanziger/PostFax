@@ -106,7 +106,6 @@ function deviceDetail(d) {
       ${d.owner ? '' : actionButton(d, 'print_claim', 'Claimbon printen', off, 'blue')}
       ${actionButton(d, 'clear_jobs', 'Wachtrij vrijmaken')}
       ${actionButton(d, 'auto_print', d.auto_print ? 'Auto-print uit' : 'Auto-print aan', `data-enabled="${!d.auto_print}"`)}
-      ${actionButton(d, 'power_save', 'Zuinig printen aan', `data-enabled="true" ${off}`)}
       ${actionButton(d, 'power_save', 'Zuinig printen uit', `data-enabled="false" ${off}`)}
       ${actionButton(d, 'reboot', 'Herstarten', off)}
       ${actionButton(d, 'open_portal', 'Wifi-portal openen', off)}

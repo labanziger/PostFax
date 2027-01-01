@@ -32,9 +32,9 @@ Act
   watch <printer> [minutes|off]    the printer polls every 2 s (max 30 min): logs and
                                    commands arrive within seconds
   do <printer> <action> [--wait]   identify, ping, get_state, test_print, print_claim,
-                                   auto_print on|off, power_save on|off,
+                                   auto_print on|off, power_save off,
                                    reboot, open_portal, clear_jobs (these three need --yes)
-  config <printer> key=value...    e.g. led_max=64 or 'heat={"enabled":true,"dots":3,"time":100,"interval":120}'
+  config <printer> key=value...    e.g. led_max=64 or 'heat={"enabled":false,"dots":11,"time":120,"interval":40}'
                                    [--wait]; server_url needs --yes
 Firmware
   releases                         uploaded firmware
@@ -342,7 +342,7 @@ async function doctor(api,opts,data,devices){
   if(health&&!health.ok)add('bad',null,`/health is not ok: ${JSON.stringify(health)}`);
   for(const d of devices){
     if(!d.online)add('bad',d,`offline, last heard ${ago(d.state_at)}`);
-    if(BAD_RESETS[d.reset_reason])add('bad',d,`last restart was a ${BAD_RESETS[d.reset_reason]}${d.reset_reason===9?': power supply sagged (try a 2 A supply or pfx do power_save on)':''}`);
+    if(BAD_RESETS[d.reset_reason])add('bad',d,`last restart was a ${BAD_RESETS[d.reset_reason]}${d.reset_reason===9?': power supply sagged (try a 2 A supply)':''}`);
     if(d.rssi!=null&&d.rssi<-75)add('warn',d,`weak wifi: ${d.rssi} dBm`);
     if(d.max_alloc!=null&&d.max_alloc<45000)add('warn',d,`largest free block ${kb(d.max_alloc)}: tight for TLS`);
     if(d.paper==='out'||d.paper==='near_end')add(d.paper==='out'?'bad':'warn',d,`paper ${d.paper}`);

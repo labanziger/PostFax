@@ -275,8 +275,8 @@ export function createApp(service,config,simulators=new Map()) {
     await db.tx(async tx=>{
       const config={};
       if(data.led_max!==undefined){config.led_max=data.led_max;changed.push(`helderheid ${data.led_max}`);}
-      // Fewer heated dots at once lowers the peak current: no restarts on a weak power supply, but slower.
-      if(data.power_save!==undefined){config.heat=data.power_save?{enabled:true,dots:3,time:100,interval:120}:{enabled:false,dots:11,time:120,interval:40};changed.push(`zuinig printen ${data.power_save?'aan':'uit'}`);}
+      // Only off: the EM5820 does not know ESC 7 and prints its values 100 and 120 as "dx" above every slip.
+      if(data.power_save!==undefined){requireThat(!data.power_save,400,'Deze printer kent zuinig printen niet. Gebruik een adapter van minstens 2 A.');config.heat={enabled:false,dots:11,time:120,interval:40};changed.push('zuinig printen uit');}
       if(Object.keys(config).length){
         requireThat(deviceAvailable(d),409,'Je printer is offline. Licht en zuinig printen stel je in als hij online is.');
         requireThat(!(await service.activeJob(tx,d.id)),409,'Wacht tot de printer klaar is met printen.');
@@ -510,10 +510,11 @@ export function createApp(service,config,simulators=new Map()) {
         await tx.query('UPDATE devices SET auto_print=$2 WHERE id=$1',[d.id,!!data.enabled]);
         service.log(d.id,'info',`Automatisch printen ${data.enabled?'aan':'uit'} (door ${who}).`);
       }else if(data.action==='power_save'){
-        // Fewer heated dots at once lowers peak current (prevents brown-outs), at the cost of speed.
+        // Only off: the EM5820 does not know ESC 7 and prints its values as text ("dx").
+        requireThat(!data.enabled,400,'Deze printer kent zuinig printen niet. Gebruik een adapter van minstens 2 A.');
         requireThat(deviceAvailable(d),409,'Printer is offline.');
-        result.command_id=await service.addCommand(tx,d.id,'config',{heat:data.enabled?{enabled:true,dots:3,time:100,interval:120}:{enabled:false,dots:11,time:120,interval:40}});
-        service.log(d.id,'info',`Zuinige printstand ${data.enabled?'aan':'uit'} (door ${who}).`);
+        result.command_id=await service.addCommand(tx,d.id,'config',{heat:{enabled:false,dots:11,time:120,interval:40}});
+        service.log(d.id,'info',`Zuinige printstand uit (door ${who}).`);
       }else if(data.action==='reset_credentials'){
         await tx.query('UPDATE devices SET credential_hash=NULL,credential_reset_until=$2 WHERE id=$1',[d.id,Date.now()+10*60000]);
         await tx.query('DELETE FROM device_http_sessions WHERE device_id=$1',[d.id]);
