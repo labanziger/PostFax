@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include "logbuf.h"
+#include "printer_baud.h"
 #include "settings.h"
 #include "tls.h"
 
@@ -26,15 +27,8 @@ void escInit() {
   uart.flush();
 }
 
-void openUart() {
-  uart.end();
-  uart.begin(settings.printerBaud, SERIAL_8N1, PIN_PRINTER_RX, PIN_PRINTER_TX);
-  delay(50);
-  escInit();
-}
-
-// DLE EOT 4: paper roll sensor status. Needs the printer TX line wired.
-const char* queryPaper() {
+// DLE EOT 4: paper roll sensor status, or -1. Needs the printer TX line wired.
+int askPaper() {
   while (uart.available()) uart.read();
   const uint8_t q[] = {0x10, 0x04, 0x04};
   uart.write(q, sizeof q);
@@ -42,14 +36,50 @@ const char* queryPaper() {
   uint32_t start = millis();
   while (millis() - start < 300) {
     if (uart.available()) {
-      int b = uart.read();
-      if (b & 0x60) return "out";
-      if (b & 0x0C) return "near_end";
-      return "ok";
+      return uart.read();
     }
     delay(5);
   }
-  return "unknown";
+  return -1;
+}
+
+const char* queryPaper() {
+  int b = askPaper();
+  if (b < 0) return "unknown";
+  if (b & 0x60) return "out";
+  if (b & 0x0C) return "near_end";
+  return "ok";
+}
+
+struct UartPort {
+  void open(uint32_t baud) {
+    uart.end();
+    uart.begin(baud, SERIAL_8N1, PIN_PRINTER_RX, PIN_PRINTER_TX);
+    delay(50);
+  }
+  int ask() { return askPaper(); }
+  // ESC ## SBDR, little endian. The printer keeps it in its own flash.
+  void sendBaud(uint32_t baud) {
+    const uint8_t cmd[] = {0x1B, '#', '#', 'S', 'B', 'D', 'R', (uint8_t)baud, (uint8_t)(baud >> 8), (uint8_t)(baud >> 16), (uint8_t)(baud >> 24)};
+    uart.write(cmd, sizeof cmd);
+    uart.flush();
+  }
+  void pause(uint32_t ms) { delay(ms); }
+} uartPort;
+PrinterBaud<UartPort> baud(uartPort);
+
+void openUart() {
+  baud.use(baud.active);
+  escInit();
+}
+
+// Look for the printer at the chosen rate, then at the ones it could have fallen back to.
+bool findPrinter() {
+  bool found = baud.find(settings.printerBaud);
+  escInit();  // also wipes whatever a question at a wrong rate left in its line buffer
+  if (found && baud.active != settings.printerBaud)
+    logf('w', "Printer luistert op %u baud, niet op %u.", (unsigned)baud.active, (unsigned)settings.printerBaud);
+  return found;
 }
 
 bool ctsReady() {
@@ -173,6 +203,52 @@ const char* fetchChunk(uint8_t* into, const String& url, size_t start, size_t le
   return err;
 }
 
+// One GS v 0 command of `n` rows. CTS is checked before every row: at a high baud rate the
+// data arrives faster than the paper moves. nullptr when the printer took it all.
+const char* printBand(const uint8_t* rows, uint32_t n, uint32_t at) {
+  for (uint32_t row = 0; row < n; ++row) {
+    if (!waitReady()) {
+      logf('e', "Printer bleef bezig (CTS) bij rij %u.", (unsigned)(at + row));
+      return "printer_busy";
+    }
+    if (!row) {
+      const uint8_t hdr[] = {0x1D, 'v', '0', 0, (uint8_t)PRINT_ROW_BYTES, 0, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8)};
+      uart.write(hdr, sizeof hdr);
+    }
+    uart.write(rows + row * PRINT_ROW_BYTES, PRINT_ROW_BYTES);  // blocks at UART speed
+  }
+  return nullptr;
+}
+
+// The whole slip in memory before the first row prints, so the paper never waits for a
+// download. Only when enough memory stays free for a TLS handshake; otherwise nullptr.
+constexpr size_t PRINT_HEAP_RESERVE = 90000, PRINT_BLOCK_RESERVE = 45000;
+uint8_t* wholeSlipBuffer(size_t total) {
+  if (ESP.getFreeHeap() < total + PRINT_HEAP_RESERVE || ESP.getMaxAllocHeap() < total) return nullptr;
+  uint8_t* all = (uint8_t*)malloc(total);
+  if (all && ESP.getMaxAllocHeap() < PRINT_BLOCK_RESERVE) { free(all); all = nullptr; }
+  return all;
+}
+
+const char* printWhole(const String& url, uint32_t height, uint32_t& printed, uint8_t* all) {
+  if (!tlsAllowedUrl(url)) return "invalid_url";
+  const size_t total = (size_t)height * PRINT_ROW_BYTES;
+  for (size_t at = 0; at < total;) {
+    size_t n = min(total - at, sizeof chunk);
+    if (const char* err = fetchChunk(all + at, url, at, n, total)) {
+      logf('e', "Bitmap rij %u van %u: %s.", (unsigned)(at / PRINT_ROW_BYTES), (unsigned)height, err);
+      return err;
+    }
+    at += n;
+  }
+  for (uint32_t row = 0; row < height; row += PRINT_BAND_ROWS) {
+    uint32_t n = min<uint32_t>(PRINT_BAND_ROWS, height - row);
+    if (const char* err = printBand(all + (size_t)row * PRINT_ROW_BYTES, n, row)) return err;
+    printed = row + n;
+  }
+  return nullptr;
+}
+
 const char* printBitmap(const String& url, uint32_t height, uint32_t& printed) {
   if (height == 0 || height > (uint32_t)PRINT_MAX_ROWS) return "invalid_height";
   if (!tlsAllowedUrl(url)) return "invalid_url";
@@ -186,13 +262,7 @@ const char* printBitmap(const String& url, uint32_t height, uint32_t& printed) {
     }
     for (uint32_t band = 0; band < rows; band += PRINT_BAND_ROWS) {
       uint32_t n = min<uint32_t>(PRINT_BAND_ROWS, rows - band);
-      if (!waitReady()) {
-        logf('e', "Printer bleef bezig (CTS) bij rij %u.", (unsigned)(done + band));
-        return "printer_busy";
-      }
-      const uint8_t hdr[] = {0x1D, 'v', '0', 0, (uint8_t)PRINT_ROW_BYTES, 0, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8)};
-      uart.write(hdr, sizeof hdr);
-      uart.write(chunk + band * PRINT_ROW_BYTES, n * PRINT_ROW_BYTES);  // blocks at UART speed
+      if (const char* err = printBand(chunk + band * PRINT_ROW_BYTES, n, done + band)) return err;
       printed = done + band + n;
     }
     done += rows;
@@ -239,14 +309,8 @@ const char* printBitmapPrefetch(const String& url, uint32_t height, uint32_t& pr
     const char* err = nullptr;
     for (uint32_t band = 0; band < rows && !err; band += PRINT_BAND_ROWS) {
       uint32_t n = min<uint32_t>(PRINT_BAND_ROWS, rows - band);
-      if (!waitReady()) {
-        logf('e', "Printer bleef bezig (CTS) bij rij %u.", (unsigned)(done + band));
-        err = "printer_busy";
-        break;
-      }
-      const uint8_t hdr[] = {0x1D, 'v', '0', 0, (uint8_t)PRINT_ROW_BYTES, 0, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8)};
-      uart.write(hdr, sizeof hdr);
-      uart.write(buffers[current] + band * PRINT_ROW_BYTES, n * PRINT_ROW_BYTES);
+      err = printBand(buffers[current] + band * PRINT_ROW_BYTES, n, done + band);
+      if (err) break;
       printed = done + band + n;
     }
     // Always wait: the helper writes into our buffer and reads `f` on this stack.
@@ -279,11 +343,17 @@ void runJob(PrintJob* job) {
   if (statusFn && job->jobId.length()) statusFn(job->jobId, "printing", nullptr);
 
   const char* p = queryPaper();
+  // A changed rate was only kept because the printer answers, so silence means it is off or moved.
+  const bool mustAnswer = settings.printerBaud != PRINTER_FACTORY_BAUD;
+  if (mustAnswer && !strcmp(p, "unknown") && findPrinter()) p = queryPaper();
   if (strcmp(p, paper)) logf(strcmp(p, "out") ? 'i' : 'e', "Papier: %s.", p);
   paper = p;
   const char* err = nullptr;
   if (strcmp(p, "out") == 0) {
     err = "paper_out";
+  } else if (mustAnswer && !strcmp(p, "unknown")) {
+    err = "printer_no_reply";
+    logf('e', "Printer geeft geen antwoord.");
   } else if (!waitReady()) {
     err = "printer_busy";
     logf('e', "Printer meldt bezig (CTS) voor het begin.");
@@ -291,15 +361,20 @@ void runJob(PrintJob* job) {
     escInit();
     uint32_t printed = 0, started = millis();
     if (job->bitmapUrl.length()) {
-      uint8_t* spare = settings.printPrefetch && job->height > (uint32_t)PRINT_CHUNK_ROWS ? (uint8_t*)malloc(sizeof chunk) : nullptr;
-      if (spare) {
+      const size_t total = (size_t)job->height * PRINT_ROW_BYTES;
+      uint8_t* all = job->height && job->height <= (uint32_t)PRINT_MAX_ROWS ? wholeSlipBuffer(total) : nullptr;
+      uint8_t* spare = !all && settings.printPrefetch && job->height > (uint32_t)PRINT_CHUNK_ROWS ? (uint8_t*)malloc(sizeof chunk) : nullptr;
+      if (all) {
+        err = printWhole(job->bitmapUrl, job->height, printed, all);
+        free(all);
+      } else if (spare) {
         err = printBitmapPrefetch(job->bitmapUrl, job->height, printed, spare);
         free(spare);
       } else {
         err = printBitmap(job->bitmapUrl, job->height, printed);
       }
       if (err && printed) printInterrupted();
-      else if (!err) logf('i', "Geprint: %u rijen in %.1f s.", (unsigned)job->height, (millis() - started) / 1000.0f);
+      else if (!err) logf('i', "Geprint: %u rijen in %.1f s (%u baud, %s).", (unsigned)job->height, (millis() - started) / 1000.0f, (unsigned)baud.active, all ? "in een keer" : "in delen");
     }
     if (!err && job->text.length()) err = waitReady() ? nullptr : "printer_busy";
     if (!err) {
@@ -347,7 +422,7 @@ void printerBegin(PrintStatusFn onStatus) {
   queue = xQueueCreate(8, sizeof(PrintJob*));
   uartLock = xSemaphoreCreateMutex();
   if (PIN_PRINTER_CTS >= 0) pinMode(PIN_PRINTER_CTS, INPUT_PULLDOWN);  // unpowered printer reads "ready"
-  openUart();
+  findPrinter();
   if (PIN_PRINTER_CTS >= 0)
     Serial.printf("[printer] CTS GPIO%d is %s (%s)\n", PIN_PRINTER_CTS,
                   digitalRead(PIN_PRINTER_CTS) ? "HIGH" : "LOW", ctsReady() ? "ready" : "busy");
@@ -360,6 +435,28 @@ void printerBegin(PrintStatusFn onStatus) {
 void printerReinit() {
   reinitWanted = true;
   if (printerTaskHandle) vTaskPrioritySet(printerTaskHandle, settings.printLowPriority ? 1 : 3);
+}
+
+const char* printerSetBaud(uint32_t rate, const char*& note) {
+  note = nullptr;
+  if (printerBusy() || xSemaphoreTake(uartLock, pdMS_TO_TICKS(3000)) != pdTRUE) return "busy";
+  const BaudMove result = baud.move(rate);
+  escInit();
+  xSemaphoreGive(uartLock);
+  if (result == BaudMove::NoReply) return "printer_no_reply";
+  if (result == BaudMove::Lost) return "printer_lost";
+  if (result == BaudMove::AfterPowerCycle) note = "after_power_cycle";
+  logf('i', "Printer: %u baud%s.", (unsigned)rate, note ? " na even zonder stroom" : "");
+  return nullptr;
+}
+
+bool printerSetSpeed(uint8_t mmPerSecond) {
+  if (printerBusy() || xSemaphoreTake(uartLock, pdMS_TO_TICKS(3000)) != pdTRUE) return false;
+  const uint8_t cmd[] = {0x1B, '#', '#', 'S', 'T', 'S', 'P', mmPerSecond};  // kept by the printer itself
+  uart.write(cmd, sizeof cmd);
+  uart.flush();
+  xSemaphoreGive(uartLock);
+  return true;
 }
 
 bool printerEnqueue(PrintJob* job) {

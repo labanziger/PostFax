@@ -544,7 +544,7 @@ export function createApp(service,config,simulators=new Map()) {
     res.json(result);
   }));
   app.post('/api/admin/devices/:id/config',auth,admin,requestLimiter(10),asyncRoute(async(req,res)=>{
-    const data=z.object({name:z.string().max(32).optional(),led_max:z.number().int().min(0).max(255).optional(),printer_baud:z.number().int().min(1200).max(921600).optional(),heat:z.object({enabled:z.boolean(),dots:z.number().int().min(0).max(255),time:z.number().int().min(0).max(255),interval:z.number().int().min(0).max(255)}).optional(),button_normally_closed:z.boolean().optional(),low_tx_power:z.boolean().optional(),
+    const data=z.object({name:z.string().max(32).optional(),led_max:z.number().int().min(0).max(255).optional(),printer_baud:z.number().int().min(1200).max(921600).optional(),printer_speed:z.union([25,30,37,50,56,62].map(v=>z.literal(v))).optional(),heat:z.object({enabled:z.boolean(),dots:z.number().int().min(0).max(255),time:z.number().int().min(0).max(255),interval:z.number().int().min(0).max(255)}).optional(),button_normally_closed:z.boolean().optional(),low_tx_power:z.boolean().optional(),
       // Firmware 0.4+: move the printer to another server (an https origin, same rules as the firmware).
       server_url:z.string().max(200).regex(/^https:\/\/[^/?#@\\\s]+$/).optional(),
       print_low_priority:z.boolean().optional(),print_prefetch:z.boolean().optional(),

@@ -13,7 +13,7 @@ const state = {
 };
 const paperMm = height => height / 8 + 12.5;
 const errors = {
-  printer_busy:'De printer bleef te lang bezet.', paper_out:'Het papier was op.', no_wifi:'De wifi viel weg.',
+  printer_busy:'De printer bleef te lang bezet.', printer_no_reply:'Het printmechaniek gaf geen antwoord. Staat er stroom op?', paper_out:'Het papier was op.', no_wifi:'De wifi viel weg.',
   download_failed:'De printer kon de afdruk niet downloaden.', download_incomplete:'De download werd onderbroken.',
   size_mismatch:'De bestandsgrootte klopte niet.', connection_lost:'De verbinding viel weg.',
   terminal_event_timeout:'De printer bevestigde niet op tijd.', device_rebooted:'De printer herstartte tijdens het printen.',

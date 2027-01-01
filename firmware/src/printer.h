@@ -16,6 +16,10 @@ using PrintStatusFn = void (*)(const String& jobId, const char* status, const ch
 
 void printerBegin(PrintStatusFn onStatus);
 void printerReinit();                  // re-apply baud / heat settings
+// Moves the printer and the UART to another baud rate, checked by asking the printer. nullptr
+// when done; note "after_power_cycle" when the printer still listens at the old rate for now.
+const char* printerSetBaud(uint32_t rate, const char*& note);
+bool printerSetSpeed(uint8_t mmPerSecond);  // ESC ## STSP; false when busy
 bool printerEnqueue(PrintJob* job);    // takes ownership; false if the queue is full
 bool printerBusy();
 const char* printerPaper();            // "ok", "near_end", "out" or "unknown"

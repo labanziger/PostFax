@@ -150,7 +150,11 @@ void cmdConfig(JsonObjectConst c, const char* id) {
   // Validate everything before changing anything: a refused command leaves no half-applied settings.
   if (c["printer_baud"].is<long>()) {
     long b = c["printer_baud"];
-    if (b < 1200 || b > 921600) return ack(id, false, "invalid_baud");
+    if (b < 9600 || b > 460800) return ack(id, false, "invalid_baud");
+  }
+  if (c["printer_speed"].is<int>()) {
+    int v = c["printer_speed"];
+    if (v != 25 && v != 30 && v != 37 && v != 50 && v != 56 && v != 62) return ack(id, false, "invalid_speed");
   }
   String server;
   if (!c["server_url"].isNull()) {
@@ -158,6 +162,10 @@ void cmdConfig(JsonObjectConst c, const char* id) {
     while (server.endsWith("/")) server.remove(server.length() - 1);
     if (!httpValidOrigin(server)) return ack(id, false, "invalid_server_url");
   }
+  const char* note = nullptr;
+  if (c["printer_baud"].is<long>() && c["printer_baud"].as<uint32_t>() != settings.printerBaud)
+    if (const char* err = printerSetBaud(c["printer_baud"].as<uint32_t>(), note)) return ack(id, false, err);
+  if (c["printer_speed"].is<int>() && !printerSetSpeed(c["printer_speed"].as<int>())) return ack(id, false, "busy");
   if (c["name"].is<const char*>()) settings.name = String(c["name"].as<const char*>()).substring(0, 32);
   if (c["led_max"].is<int>()) settings.ledMax = constrain(c["led_max"].as<int>(), 0, 255);
   if (c["printer_baud"].is<long>()) settings.printerBaud = c["printer_baud"].as<long>();
@@ -175,7 +183,7 @@ void cmdConfig(JsonObjectConst c, const char* id) {
   settingsSave();
   printerReinit();
   if (settings.lowTxPower) WiFi.setTxPower(WIFI_POWER_8_5dBm);
-  ack(id, true);
+  ack(id, true, nullptr, note);
   // The move waits until this ack has reached the current server (httpProposeOrigin).
   if (server.length()) { logf('i', "Verhuizen naar %s aangevraagd.", server.c_str()); httpProposeOrigin(server); }
   publishState();
