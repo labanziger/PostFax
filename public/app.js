@@ -7,7 +7,7 @@ import * as channels from './channels.js';
 import {guidePage, guideActions, LEDS, ledDot, presses, pressChip, apiFieldHtml} from './guide.js';
 
 const state = {
-  session:null, friends:[], devices:[], dispatch:[], unclaimed:[], users:[], sims:[], waves:[], groups:[], joining:null, channels:[], newsroom:[], channelSearch:'', channelResults:null, reading:null, desk:null, search:'',
+  session:null, friends:[], devices:[], dispatch:[], unclaimed:[], users:[], sims:[], waves:[], groups:[], joining:null, maker:false, channels:[], newsroom:[], channelSearch:'', channelResults:null, reading:null, desk:null, search:'',
   thumbs:new Map(), celebrate:new Set(), shownWaves:new Set(),
   authMode: localStorage.getItem('postfax.known') ? 'login' : 'register', avatar:undefined, claimTried:false,
 };
@@ -705,7 +705,7 @@ const actions = {
     await api('/api/auth/logout', {});
     composer.clearDraft();
     state.session = await api('/api/session'); setCsrf(state.session.csrf);
-    Object.assign(state, {friends:[], devices:[], dispatch:[], unclaimed:[], users:[], groups:[], waves:[], channels:[], newsroom:[], channelResults:null, channelSearch:'', reading:null, desk:null});
+    Object.assign(state, {friends:[], devices:[], dispatch:[], unclaimed:[], users:[], groups:[], waves:[], maker:false, channels:[], newsroom:[], channelResults:null, channelSearch:'', reading:null, desk:null});
     await go('/');
   },
   friend: async b => {

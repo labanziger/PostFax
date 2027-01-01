@@ -36,8 +36,8 @@ export function results({channelResults, channelSearch}) {
 }
 export const searchBlock = state => `<h3 class="channel-sub">Zoek een abonnement</h3>
   <form data-form="channel-search" class="friend-search"><label class="visually-hidden" for="channel-search">Zoek een abonnement</label><input id="channel-search" class="search-input" value="${esc(state.channelSearch)}" type="search" maxlength="48" placeholder="Naam of onderwerp"><button class="button" type="submit">Zoek</button></form>
-  <div id="channel-results" class="channel-results">${results(state)}</div>
-  <a class="newsroom-link" href="/redactie" data-route><strong>${state.newsroom.length ? 'Naar de redactie' : 'Zelf een abonnement maken?'}</strong><span>${state.newsroom.length ? esc(state.newsroom.map(c => c.name).join(', ')) : 'In de redactie begin je er een.'}</span><b aria-hidden="true">→</b></a>`;
+  <div id="channel-results" class="channel-results">${results(state)}</div>${state.maker ? `
+  <a class="newsroom-link" href="/redactie" data-route><strong>${state.newsroom.length ? 'Naar de redactie' : 'Zelf een abonnement maken?'}</strong><span>${state.newsroom.length ? esc(state.newsroom.map(c => c.name).join(', ')) : 'In de redactie begin je er een.'}</span><b aria-hidden="true">→</b></a>` : ''}`;
 export const search = async state => { state.channelResults = await api('/api/channels/search?q=' + encodeURIComponent(state.channelSearch)); };
 
 // ---------- /abonnement/<code> ----------
@@ -71,6 +71,7 @@ export const loadNewsroom = async () => {
   try { return await api(`/api/channels/${encodeURIComponent(id)}`); } catch (e) { return {error:e.message}; }
 };
 export function newsroomPage(state) {
+  if (!state.maker) return '<div class="page narrow"><div class="page-top"><h1 class="inked">REDACTIE.</h1></div><p>De redactie is alleen voor makers. Wil je ook abonnementen maken? Vraag het de beheerder van PostFax.</p><a href="/friends" data-route class="button">Naar je abonnementen</a></div>';
   return `<div class="page ${newsroomId() ? '' : 'narrow'}" id="newsroom">${newsroomId() ? desk(state) : overview(state)}</div>`;
 }
 function overview({newsroom}) {
@@ -177,8 +178,8 @@ export function actions({state, go, refresh}) {
     },
     'channel-reader-remove': b => ask(b, 'subscribers/remove', [`${b.dataset.name} verwijderen?`, 'Bonnen die nog wachten, worden weggegooid. De link wordt ook vernieuwd.', 'Verwijderen'], {user_id:b.dataset.user}, 'Verwijderd.'),
     'channel-editor': async b => {
-      const people = state.friends.filter(f => f.relationship === 'accepted' && !state.desk.editors.some(e => e.id === f.id));
-      openDialog('WIE MAAKT MEE?', people.length ? `<fieldset class="group-pick"><legend class="visually-hidden">Kies een vriend</legend>${people.map(f => `<label class="check"><input type="checkbox" value="${esc(f.id)}">${face(f)}<span>${esc(f.display_name)}</span></label>`).join('')}</fieldset><p class="form-help">Wie meemaakt, kan bonnen plaatsen, bonnen intrekken en sleutels maken.</p>` : '<p>Alleen vrienden kunnen meemaken. Word eerst vrienden op de pagina Vrienden.</p>', async ({ids}) => {
+      const people = state.desk.candidates;
+      openDialog('WIE MAAKT MEE?', people.length ? `<fieldset class="group-pick"><legend class="visually-hidden">Kies een vriend</legend>${people.map(f => `<label class="check"><input type="checkbox" value="${esc(f.id)}">${face(f)}<span>${esc(f.display_name)}</span></label>`).join('')}</fieldset><p class="form-help">Wie meemaakt, kan bonnen plaatsen, bonnen intrekken en sleutels maken.</p>` : '<p>Alleen vrienden die maker zijn, kunnen meemaken. Een beheerder zet iemand op maker in Beheer.</p>', async ({ids}) => {
         if (!ids.length) throw new Error('Kies wie er meemaakt.');
         for (const user_id of ids) await post(b, 'editors', {user_id});
         closeDialog(); await refresh(); toast('Toegevoegd.');

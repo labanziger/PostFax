@@ -757,3 +757,5 @@ h1.channel-name{overflow-wrap:anywhere;font-size:clamp(2.6rem,7vw,5.4rem);line-h
 @media(max-width:900px){.desk-grid{grid-template-columns:minmax(0,1fr);gap:34px}}
 @media(max-width:760px){.channel-cost{grid-template-columns:1fr}.channel-cost>div{border-right:0;border-bottom:1px dashed var(--ink);display:flex;justify-content:space-between;gap:16px;align-items:baseline}.channel-cost dt{margin:0}.channel-cost dd{text-align:right}.channel-by{margin-top:-8px}.plain-list.admin-channels li{flex-wrap:wrap}}
 .desk-side .group-link input,.group-dialog .group-link input{border:var(--line);border-radius:0;background:#fffdf6;padding:0 10px;min-height:40px}
+.maker-switch{display:flex;align-items:center;gap:10px;font-weight:700;cursor:pointer}
+#admin-people .plain-list+p{margin-top:12px}

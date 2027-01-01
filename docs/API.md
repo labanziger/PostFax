@@ -43,7 +43,7 @@ Groepsleden kunnen elkaar via de groep post sturen zonder vrienden te zijn. Een 
 
 ## Abonnementen
 
-Een abonnement kan van iedereen zijn: een buurt, een vereniging, één persoon. Wat de redactie plaatst, komt bij elke abonnee met een printer in de wachtrij. In de code heet een abonnement `channel` en een geplaatste bon `issue`.
+Een abonnement kan van iedereen zijn: een buurt, een vereniging, één persoon. Wat de redactie plaatst, komt bij elke abonnee met een printer in de wachtrij. Alleen makers kunnen plaatsen en beheren: accounts uit `ADMIN_USERNAMES` en wie een beheerder in Beheer op Maker zet (`POST /api/admin/users/{UUID}/maker` met `{enabled}`, alleen vanuit de browser). Wie geen maker meer is, kan niets meer plaatsen, ook niet met een sleutel. In de code heet een abonnement `channel` en een geplaatste bon `issue`.
 
 ### Plaatsen met een sleutel: `/api/post`
 
@@ -74,7 +74,7 @@ Antwoord, 201 bij een nieuwe bon:
 
 `state`: `sending` (aangenomen, het uitdelen gaat vanzelf verder), `sent` of `withdrawn`. `printers` telt printers, nooit wie: `printed` is door de printer gemeld, `stopped` is ingetrokken, verlopen, opgezegd of weggegooid. `total:0` is geen fout: er is dan nog geen abonnee met een printer, en wie later abonnee wordt, krijgt deze bon niet.
 
-Fouten: 400 (de uitleg zegt wat er mis is met de PNG), 401 sleutel onbekend of ingetrokken, 403 abonnement stilgezet, 404 bon onbekend, 409 id al gebruikt, 413 te groot. Bij 5xx of een verbroken verbinding: nog eens sturen met hetzelfde `id`.
+Fouten: 400 (de uitleg zegt wat er mis is met de PNG), 401 sleutel onbekend of ingetrokken, 403 abonnement stilgezet of de maker van de sleutel mag niet meer plaatsen, 404 bon onbekend, 409 id al gebruikt, 413 te groot. Bij 5xx of een verbroken verbinding: nog eens sturen met hetzelfde `id`.
 
 ### Op de site (met login)
 

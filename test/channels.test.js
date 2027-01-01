@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
-import {bitmap,setup} from './helpers.js';
+import {bitmap,setup as plain} from './helpers.js';
 import {unpackRaster} from '../src/raster.js';
 import {readSlip} from '../src/features/channels.js';
 
+// Everybody is a maker here, except in the test about makers.
+const setup=async(t,names)=>{const s=await plain(t,names);await s.db.query('UPDATE users SET channel_maker=TRUE');return s;};
 // A neutral slip with single-pixel detail: any scaling or dithering would show.
 function pixels(rows,seed=1){const px=Buffer.alloc(384*rows,255);let s=seed;for(let i=0;i<px.length;i++){s=(s*1103515245+12345)&0x7fffffff;if((s>>16)%5===0)px[i]=0;}return px;}
 const png=(px,rows,options={})=>sharp(px,{raw:{width:384,height:rows,channels:1}}).png(options).toBuffer();
@@ -215,4 +217,25 @@ test('Channels: automatic printing works for issues too',async t=>{
   for(let i=0;i<8;i++)await pa.settle();
   assert.deepEqual(pa.printed.slice(n).map(x=>x.height),[10,20,30]);
   assert.equal((await anna.request(`/api/channels/${c.id}/issues`,web(10,'w1'))).duplicate,true);
+});
+
+test('Channels: only makers see and use the Redactie; anyone can subscribe',async t=>{
+  const {db,base,runtime,people,befriend}=await plain(t,['anna','bram']),{anna,bram}=people;await befriend(anna,bram);
+  const maker=(id,enabled)=>anna.request(`/api/admin/users/${id}/maker`,{enabled});
+  // Everyone is an admin in this setup; that alone does not make anybody a maker.
+  assert.equal((await anna.request('/api/snapshot')).maker,false);await anna.request('/api/channels',draft(),403);
+  await maker(anna.id,true);assert.equal((await anna.request('/api/snapshot')).maker,true);
+  const c=await channel(anna);await c.sub(bram);assert.equal((await bram.request('/api/snapshot')).channels.length,1);
+  assert.deepEqual((await c.get()).candidates,[]);await anna.request(`/api/channels/${c.id}/editors`,{user_id:bram.id},403);
+  await maker(bram.id,true);assert.deepEqual((await c.get()).candidates.map(f=>f.id),[bram.id]);
+  await anna.request(`/api/channels/${c.id}/editors`,{user_id:bram.id});
+  const {token}=await bram.request(`/api/channels/${c.id}/keys`,{label:'x'}),post=poster(base,token),slip=await png(pixels(20),20);
+  await post('POST','?id=1',slip,201);
+  // Switched off: out of the newsroom at once, keys included. The subscription stays.
+  await maker(bram.id,false);await post('POST','?id=2',slip,403);await bram.request(`/api/channels/${c.id}`,undefined,403);await bram.request(`/api/channels/${c.id}/issues`,web(),403);
+  const snap=await bram.request('/api/snapshot');assert.deepEqual(snap.newsroom,[]);assert.equal(snap.channels.length,1);
+  assert.equal((await bram.request(`/api/channels/by-code/${c.code}`)).editor,false);
+  // With a real list of admins: they are makers by name, and others cannot switch it on.
+  runtime.config.everyoneAdmin=false;runtime.config.adminUsernames=['anna'];await db.query('UPDATE users SET channel_maker=FALSE');
+  assert.equal((await anna.request('/api/snapshot')).maker,true);await bram.request(`/api/admin/users/${bram.id}/maker`,{enabled:true},403);
 });

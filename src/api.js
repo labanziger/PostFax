@@ -21,7 +21,7 @@ import {deviceHttpRouter} from './device-http.js';
 import {maintenanceRouter,upkeep} from './maintenance.js';
 import {waveRoutes} from './features/waves.js';
 import { groupRoutes } from './features/groups.js';
-import { channelRoutes,channelPostRouter } from './features/channels.js';
+import { channelRoutes,channelPostRouter,isMaker } from './features/channels.js';
 import {durableLimiter} from './rate-limit.js';
 
 const username=z.string().trim().toLowerCase().pipe(z.string().regex(/^[a-z0-9_]{3,24}$/,'Gebruik 3–24 kleine letters, cijfers of underscores.'));
@@ -348,8 +348,8 @@ export function createApp(service,config,simulators=new Map()) {
   app.get('/api/notifications',auth,asyncRoute(async(req,res)=>res.json(await db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]))));
   app.get('/api/snapshot',auth,asyncRoute(async(req,res)=>{
     await upkeep(service);
-    const [friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id),groupsOf(req.user.id),subscriptionsOf(req.user.id),newsroomOf(req.user.id)]);
-    res.json({friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom});
+    const [friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom]=await Promise.all([friendsOf(req.user.id),myDevices(req.user.id),dispatchOf(req.user.id),db.rows('SELECT id,kind,created_at,seen FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20',[req.user.id]),unclaimedDevices(),wavesOf(req.user.id),groupsOf(req.user.id),subscriptionsOf(req.user.id),newsroomOf(req.user)]);
+    res.json({maker:isMaker(config,req.user),friends,devices,dispatch,notifications,unclaimed,waves,groups,channels,newsroom});
   }));
   app.post('/api/notifications/seen',auth,asyncRoute(async(req,res)=>{await db.query('UPDATE notifications SET seen=TRUE WHERE user_id=$1',[req.user.id]);res.json({ok:true});}));
   // Bitmap downloads for printers. Range requests let firmware 0.3+ fetch a message in
@@ -398,7 +398,7 @@ export function createApp(service,config,simulators=new Map()) {
     const deviceRows=await db.rows('SELECT * FROM devices ORDER BY state_at DESC,created_at DESC');
     const [devices,users,releases,ota,invites,jobs,tokens]=await Promise.all([
       Promise.all(deviceRows.map(adminDevice)),
-      db.rows('SELECT id,username,display_name,created_at FROM users ORDER BY created_at'),
+      db.rows('SELECT id,username,display_name,created_at,channel_maker FROM users ORDER BY created_at').then(rows=>rows.map(u=>({...u,always_maker:config.adminUsernames.includes(u.username)}))),
       db.rows('SELECT id,board,version,sha256,size,created_at,notes FROM releases ORDER BY created_at DESC'),
       db.rows('SELECT o.*,r.version,r.board FROM ota_deployments o LEFT JOIN releases r ON r.id=o.release_id ORDER BY o.created_at DESC LIMIT 30'),
       db.one('SELECT count(*) FILTER (WHERE used_by IS NULL AND expires>$1)::int AS open,count(*)::int AS total FROM pilot_invites',[Date.now()]),
@@ -598,6 +598,16 @@ export function createApp(service,config,simulators=new Map()) {
       await service.audit(tx,req.user.id,'ota_dispatched',d.id);
       service.log(d.id,'info',`Firmware-update naar ${r.version} klaargezet door @${req.user.username}.`);
     });res.json(result);
+  }));
+  // Who may run channels (the Redactie).
+  app.post('/api/admin/users/:id/maker',auth,admin,asyncRoute(async(req,res)=>{
+    uuid.parse(req.params.id);requireThat(!req.viaToken,403,'Doe dit in de browser (Beheer).');
+    const {enabled}=z.object({enabled:z.boolean()}).parse(req.body);
+    await db.tx(async tx=>{
+      requireThat(await tx.one('UPDATE users SET channel_maker=$2 WHERE id=$1 RETURNING id',[req.params.id,enabled]),404,'Gebruiker niet gevonden.');
+      await service.audit(tx,req.user.id,enabled?'maker_on':'maker_off',req.params.id);
+    });
+    res.json({ok:true});
   }));
   app.post('/api/admin/invites',auth,admin,requestLimiter(20,3600000),asyncRoute(async(req,res)=>{
     const code=Array.from({length:10},()=>INVITE_ALPHABET[randomInt(INVITE_ALPHABET.length)]).join('');

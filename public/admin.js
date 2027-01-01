@@ -183,7 +183,8 @@ function peopleSection(data) {
   const owned = id => data.devices.filter(d => d.owner?.id === id).length;
   return `<section class="panel">
     <h2>MENSEN.</h2>
-    <ul class="plain-list">${data.users.map(u => `<li><div><strong>${esc(u.display_name)}</strong> <span class="mono small-copy">@${esc(u.username)}</span><br><span class="small-copy muted">sinds ${esc(stamp(u.created_at))} · ${owned(u.id)} printer${owned(u.id) === 1 ? '' : 's'}</span></div></li>`).join('')}</ul>
+    <ul class="plain-list">${data.users.map(u => `<li><div><strong>${esc(u.display_name)}</strong> <span class="mono small-copy">@${esc(u.username)}</span><br><span class="small-copy muted">sinds ${esc(stamp(u.created_at))} · ${owned(u.id)} printer${owned(u.id) === 1 ? '' : 's'}</span></div><label class="maker-switch small-copy"><span>Maker</span><input type="checkbox" class="switch" data-action="admin-maker" data-id="${esc(u.id)}" ${u.channel_maker || u.always_maker ? 'checked' : ''} ${u.always_maker ? 'disabled title="Beheerders zijn altijd maker"' : ''} aria-label="${esc(u.display_name)} is maker"></label></li>`).join('')}</ul>
+    <p class="small-copy muted">Makers zien de Redactie en kunnen abonnementen maken.</p>
     <h3 class="section-title">UITNODIGEN</h3>
     <p class="small-copy">${data.invites.open} open uitnodiging${data.invites.open === 1 ? '' : 'en'}. Een code is 30 dagen geldig en werkt één keer.</p>
     ${admin.invite ? `<div class="invite-box"><span class="code-display">${esc(admin.invite.code)}</span><button class="button small" data-action="copy" data-text="${esc(`${location.origin}/account?invite=${admin.invite.code}`)}">Kopieer uitnodigingslink</button></div>` : ''}
@@ -283,6 +284,11 @@ export const adminActions = {
     const done = await deviceAction(button.dataset.id, button.dataset.kind, extra);
     if (done && button.dataset.kind === 'forget') { history.replaceState({}, '', '/admin'); }
     if (done) await refreshAdmin();
+  },
+  'admin-maker': async box => {
+    await api(`/api/admin/users/${box.dataset.id}/maker`, {enabled: box.checked});
+    toast(box.checked ? 'Deze persoon ziet nu de Redactie.' : 'Deze persoon kan niets meer plaatsen.');
+    box.blur(); await refreshAdmin();
   },
   'admin-channel': async button => {
     const stop = button.dataset.kind === 'suspend';
