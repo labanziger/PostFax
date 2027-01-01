@@ -2,13 +2,13 @@
 
 ## What changed in 0.8.0
 
-Built for C3 and S3; **not run on hardware yet**. Goal: no stripes across photos and no squashed slips. At 9600 baud a row takes 50 ms to arrive, so the paper stops and starts.
+Runs on one C3 printer at 115200 baud since 1 January 2027: the same photo that had stripes printed without them, and 754 rows took 23.7 s including the download instead of 42.2 s. The S3 build has not run on hardware yet. Goal: no stripes across photos and no squashed slips. At 9600 baud a row takes 50 ms to arrive, so the paper stops and starts.
 
 - **The printer itself can move to a higher baud rate.** `config` with `printer_baud` sends ESC ## SBDR, then asks the printer for its status at the new rate. Without an answer the board goes back to the old rate. Without an answer before the move (answer wire not connected) nothing is sent: `printer_no_reply`. Some printers may only switch after a power cycle (ack note `after_power_cycle`). At every start the board looks for the printer at the chosen rate, then 9600 and 115200. The logic is in `src/printer_baud.h`; `test/printer_baud_test.cpp` tests it on a computer.
 - **A slip is downloaded completely before the first row prints**, when enough memory stays free. Long slips still print in chunks of 256 rows.
 - **CTS is checked before every row** instead of every 24 rows.
 - `printer_speed` (25, 30, 37, 50, 56 or 62 mm/s) sends ESC ## STSP. The printer keeps it; its original value (0 on the self-test slip) is not in the command manual, so it may not be possible to put back.
-- Commands: [M5Stack ATOM Printer manual](https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/atombase/atom_pritner/ATOM_PRINTER_CMD_v1.06.pdf). The EM5820's own sample code uses two commands of the same family (ESC ## SELF, ESC ## CDTY). That the EM5820 knows SBDR is likely, not proven.
+- Commands: [M5Stack ATOM Printer manual](https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/atombase/atom_pritner/ATOM_PRINTER_CMD_v1.06.pdf). The EM5820's own sample code uses two commands of the same family (ESC ## SELF, ESC ## CDTY). The EM5820 (self-test: EM5820/5822-2007) accepts SBDR right away, without a power cycle. STSP is untested.
 
 ## What changed in 0.7.0
 
